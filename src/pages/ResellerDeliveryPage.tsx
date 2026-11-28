@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
@@ -21,7 +21,11 @@ import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { ImageLightbox } from '@/components/ImageLightbox'
-import { deliveryBlocksService, DeliveryBlocksState } from '@/services/deliveryBlocksService'
+import {
+  deliveryBlocksService,
+  DeliveryBlocksState,
+  locateBlockForItem,
+} from '@/services/deliveryBlocksService'
 import { deliveryDraftService, DraftBasketItem } from '@/services/deliveryDraftService'
 import { ConferenceModal } from '@/components/resellers/ConferenceModal'
 import { resellerStockService } from '@/services/resellerStockService'
@@ -56,6 +60,11 @@ function productPhotoUrls(p: Product): string[] {
   }
   if (urls.length === 0 && p.image_url) urls.push(p.image_url)
   return urls
+}
+
+/** Rótulo da divisória do bloco, ex.: "Bloco 1 — 9 peças". */
+function blockDividerLabel(blockIndex: number, pieces: number): string {
+  return `Bloco ${blockIndex + 1} — ${pieces} peça${pieces === 1 ? '' : 's'}`
 }
 
 export default function ResellerDeliveryPage() {
@@ -213,11 +222,37 @@ export default function ResellerDeliveryPage() {
     [draftItems, resellerId],
   )
 
+  // ---------------------------------------------------------------------
+  // Blocos acompanham as peças: remover da maleta tira do bloco também
+  // ---------------------------------------------------------------------
+  const syncBlocksAfterRemoval = useCallback(
+    async (removedQty: number, itemIndex: number) => {
+      if (!resellerId || blocksState.closedBlocks.length === 0) return
+      try {
+        const loc = locateBlockForItem(blocksState, itemIndex)
+        if (loc.blockIndex === null) return
+        const next = await deliveryBlocksService.removePieces(
+          resellerId,
+          loc.blockIndex,
+          removedQty,
+        )
+        setBlocksState(next)
+      } catch (err) {
+        console.error('Erro ao atualizar o bloco após remoção da peça:', err)
+        toast.error('A peça saiu da maleta, mas falhou ao atualizar o bloco no PocketBase.')
+      }
+    },
+    [blocksState, resellerId],
+  )
+
   const removeDraftItem = async (draftId: string) => {
-    const removed = draftItems.find((it) => it.id === draftId)
+    const removedIndex = draftItems.findIndex((it) => it.id === draftId)
+    if (removedIndex < 0) return
+    const removed = draftItems[removedIndex]
     setDraftItems((prev) => prev.filter((it) => it.id !== draftId))
     try {
       await deliveryDraftService.remove(draftId)
+      await syncBlocksAfterRemoval(removed.quantity, removedIndex)
     } catch {
       toast.error('Falha ao remover o item do rascunho salvo.')
       if (removed) setDraftItems((prev) => [removed, ...prev.filter((it) => it.id !== draftId)])
@@ -778,55 +813,77 @@ export default function ResellerDeliveryPage() {
                 </div>
               ) : (
                 <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
-                  {draftItems.map((it) => (
-                    <div
-                      key={it.id}
-                      className="flex items-center justify-between gap-2.5 p-2.5 rounded-lg bg-[#FDFBF7] border border-[#E5DFD5]/80 text-xs"
-                    >
-                      {renderPhoto(
-                        it.product,
-                        it.product.description || it.product.nome_produto || 'Joia',
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <p className="font-semibold text-[#2D2A26] truncate">
-                          {getProductFullName(it.product) ||
-                            it.product.description ||
-                            it.product.nome_produto}
-                        </p>
-                        <p className="text-[11px] text-[#6B655E] flex items-center gap-1.5 flex-wrap">
-                          <span className="font-mono font-bold text-[#7A5C2E]">
-                            {it.product.code}
-                            {it.product.variacao ? ` — ${it.product.variacao}` : ''}
-                          </span>
-                          <span>•</span>
-                          <span>{formatCurrency(it.selling_price)}/un</span>
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <input
-                          type="number"
-                          min="1"
-                          max={it.product.quantity}
-                          value={it.quantity}
-                          onChange={(e) =>
-                            void changeDraftQty(it.id, parseInt(e.target.value, 10) || 1)
-                          }
-                          className="w-12 h-7 text-center rounded border border-[#E5DFD5] text-xs font-bold bg-white"
-                          aria-label={`Quantidade de ${it.product.code}`}
-                        />
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          onClick={() => void removeDraftItem(it.id)}
-                          className="h-7 w-7 text-[#B3261E] hover:bg-[#B3261E]/10"
-                          aria-label={`Remover ${it.product.code} da maleta`}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
+                  {draftItems.map((it, idx) => {
+                    // Blocos mais recentes ficam no TOPO da lista (mais recente primeiro)
+                    const loc = locateBlockForItem(blocksState, idx)
+                    const blockPieces =
+                      loc.blockIndex !== null ? blocksState.closedBlocks[loc.blockIndex] : null
+                    const isBlockStart =
+                      blockPieces !== null &&
+                      (idx === 0 ||
+                        locateBlockForItem(blocksState, idx - 1).blockIndex !== loc.blockIndex)
+                    return (
+                      <Fragment key={it.id}>
+                        {isBlockStart && (
+                          <div
+                            className="flex items-center gap-2 py-1"
+                            role="separator"
+                            aria-label={`Início do ${blockDividerLabel(loc.blockIndex!, blockPieces!)} da maleta`}
+                          >
+                            <span className="h-px flex-1 bg-[#C6A664]/60" />
+                            <span className="text-[10px] font-bold uppercase tracking-wide text-[#7A5C2E] bg-[#F3EAD8] border border-[#C6A664]/50 rounded-full px-2.5 py-0.5 whitespace-nowrap">
+                              {blockDividerLabel(loc.blockIndex!, blockPieces!)}
+                            </span>
+                            <span className="h-px flex-1 bg-[#C6A664]/60" />
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between gap-2.5 p-2.5 rounded-lg bg-[#FDFBF7] border border-[#E5DFD5]/80 text-xs">
+                          {renderPhoto(
+                            it.product,
+                            it.product.description || it.product.nome_produto || 'Joia',
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <p className="font-semibold text-[#2D2A26] truncate">
+                              {getProductFullName(it.product) ||
+                                it.product.description ||
+                                it.product.nome_produto}
+                            </p>
+                            <p className="text-[11px] text-[#6B655E] flex items-center gap-1.5 flex-wrap">
+                              <span className="font-mono font-bold text-[#7A5C2E]">
+                                {it.product.code}
+                                {it.product.variacao ? ` — ${it.product.variacao}` : ''}
+                              </span>
+                              <span>•</span>
+                              <span>{formatCurrency(it.selling_price)}/un</span>
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <input
+                              type="number"
+                              min="1"
+                              max={it.product.quantity}
+                              value={it.quantity}
+                              onChange={(e) =>
+                                void changeDraftQty(it.id, parseInt(e.target.value, 10) || 1)
+                              }
+                              className="w-12 h-7 text-center rounded border border-[#E5DFD5] text-xs font-bold bg-white"
+                              aria-label={`Quantidade de ${it.product.code}`}
+                            />
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => void removeDraftItem(it.id)}
+                              className="h-7 w-7 text-[#B3261E] hover:bg-[#B3261E]/10"
+                              aria-label={`Remover ${it.product.code} da maleta`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </div>
+                      </Fragment>
+                    )
+                  })}
                 </div>
               )}
 
