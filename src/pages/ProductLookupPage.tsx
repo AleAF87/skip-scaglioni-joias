@@ -12,10 +12,10 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { toast } from 'sonner'
-import { pb } from '@/lib/pocketbase/client'
+import pb from '@/lib/pocketbase/client'
 import { useAuth } from '@/contexts/AuthContext'
 import { formatCurrency } from '@/lib/formatters'
-import { getProductVariationBadge } from '@/types/labelContent'
+
 import { resellerStockService } from '@/services/resellerStockService'
 import { BarcodeScannerModal } from '@/components/pos/BarcodeScannerModal'
 import type { Product } from '@/types'
@@ -562,9 +562,7 @@ export default function ProductLookupPage() {
                   </Badge>
                 )}
                 {currentVariationLabel && (
-                  <Badge className="bg-[#F3EAD8] text-[#7A5C2E]">
-                    {getProductVariationBadge(currentVariationLabel)}
-                  </Badge>
+                  <Badge className="bg-[#F3EAD8] text-[#7A5C2E]">{currentVariationLabel}</Badge>
                 )}
                 <Badge variant="outline" className="border-[#E5DFD5] text-[#6B655E]">
                   {fullProduct.status === 'available' ? 'Disponível' : 'Indisponível'}
