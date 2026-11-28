@@ -359,7 +359,6 @@ export default function LabelGenerationPage() {
   useEffect(() => {
     let cancelled = false
     ;(async () => {
-      setDraftChecking(false)
       try {
         const hist = await labelDraftService.listHistory()
         if (!cancelled) setHistoryEntries(hist)
@@ -1196,9 +1195,7 @@ export default function LabelGenerationPage() {
                     <td colSpan={5} className="py-10 text-center text-[#6B655E]">
                       {draftLoading
                         ? 'Carregando rascunho…'
-                        : draftChecking
-                          ? 'Verificando rascunho salvo…'
-                          : 'Fila vazia. Adicione produtos pela busca, etiquetas em branco ou use o botão Carregar rascunho.'}
+                        : 'Fila vazia. Adicione produtos pela busca, etiquetas em branco ou use o botão Carregar rascunho.'}
                     </td>
                   </tr>
                 ) : (
