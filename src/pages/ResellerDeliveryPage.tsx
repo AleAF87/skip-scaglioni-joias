@@ -6,8 +6,10 @@ import {
   ArrowLeft,
   Barcode,
   CheckCircle2,
+  ClipboardCheck,
   Loader2,
   Package,
+  Plus,
   Search,
   Trash2,
   ZoomIn,
@@ -19,7 +21,9 @@ import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { ImageLightbox } from '@/components/ImageLightbox'
+import { deliveryBlocksService, DeliveryBlocksState } from '@/services/deliveryBlocksService'
 import { deliveryDraftService, DraftBasketItem } from '@/services/deliveryDraftService'
+import { ConferenceModal } from '@/components/resellers/ConferenceModal'
 import { resellerStockService } from '@/services/resellerStockService'
 import { productService } from '@/services/productService'
 import { formatCurrency, getFileUrl, getProductDisplayPhoto } from '@/lib/formatters'
@@ -78,6 +82,16 @@ export default function ResellerDeliveryPage() {
   const [isProcessingScan, setIsProcessingScan] = useState(false)
   const [isSubmittingDelivery, setIsSubmittingDelivery] = useState(false)
   const [deliveryNotes, setDeliveryNotes] = useState('')
+
+  // Blocos visuais da montagem ("Separar Bloco") — persistidos no PocketBase
+  const [blocksState, setBlocksState] = useState<DeliveryBlocksState>({
+    closedBlocks: [],
+    openBlockPieces: 0,
+  })
+  const [isCreatingBlock, setIsCreatingBlock] = useState(false)
+
+  // Modal de conferência
+  const [conferenceOpen, setConferenceOpen] = useState(false)
 
   // Lightbox de fotos
   const [lightboxOpen, setLightboxOpen] = useState(false)
@@ -141,6 +155,13 @@ export default function ResellerDeliveryPage() {
         if (!cancelled) toast.error('Não foi possível carregar o rascunho salvo da maleta.')
       } finally {
         if (!cancelled) setIsLoadingDraft(false)
+      }
+      try {
+        const blocks = await deliveryBlocksService.get(resellerId)
+        if (!cancelled) setBlocksState(blocks)
+      } catch (err) {
+        console.error('Erro ao carregar blocos da maleta:', err)
+        if (!cancelled) toast.error('Não foi possível carregar os blocos salvos desta maleta.')
       }
       await loadAvailableProducts()
     })()
@@ -361,7 +382,9 @@ export default function ResellerDeliveryPage() {
         notes: deliveryNotes.trim() || undefined,
       })
       await deliveryDraftService.clear(resellerId)
+      await deliveryBlocksService.clear(resellerId)
       setDraftItems([])
+      setBlocksState({ closedBlocks: [], openBlockPieces: 0 })
       setDeliveryNotes('')
       toast.success('Entrega confirmada! Estoque geral debitado e posse da revendedora atualizada.')
       navigate('/revendedoras?reseller=' + encodeURIComponent(resellerId))
@@ -370,6 +393,31 @@ export default function ResellerDeliveryPage() {
       toast.error('Falha ao confirmar a entrega. Verifique e tente novamente.')
     } finally {
       setIsSubmittingDelivery(false)
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // "Separar Bloco": fecha um bloco com as peças lançadas desde o último corte
+  // ---------------------------------------------------------------------
+  const handleSeparateBlock = async () => {
+    if (!resellerId || isCreatingBlock) return
+    const piecesSinceLastCut = totalPieces - blocksState.closedBlocks.reduce((a, b) => a + b, 0)
+    if (piecesSinceLastCut <= 0) {
+      toast.error('Nenhuma peça lançada desde o último bloco para separar.')
+      return
+    }
+    setIsCreatingBlock(true)
+    try {
+      const next = await deliveryBlocksService.addBlock(resellerId, piecesSinceLastCut)
+      setBlocksState(next)
+      toast.success(
+        `Bloco #${next.closedBlocks.length} separado com ${piecesSinceLastCut} peça(s).`,
+      )
+    } catch (err) {
+      console.error('Erro ao separar bloco:', err)
+      toast.error('Falha ao salvar o bloco no PocketBase. Tente novamente.')
+    } finally {
+      setIsCreatingBlock(false)
     }
   }
 
@@ -392,6 +440,72 @@ export default function ResellerDeliveryPage() {
 
   const photoBox =
     'relative group h-14 w-14 rounded-lg bg-neutral-100 border border-[#E5DFD5] shrink-0 overflow-hidden flex items-center justify-center'
+
+  // Quadro de totais dos blocos: colunas crescem a cada novo bloco
+  const closedTotal = blocksState.closedBlocks.reduce((a, b) => a + b, 0)
+  const hasBlocks = blocksState.closedBlocks.length > 0
+  const blocksSummary = (
+    <div
+      className="rounded-xl border border-[#C6A664]/60 overflow-x-auto text-[11px] max-w-full"
+      aria-label="Totais por bloco"
+    >
+      <table className="border-collapse">
+        <thead>
+          <tr className="bg-[#F3EAD8]">
+            <th
+              colSpan={Math.max(1, blocksState.closedBlocks.length)}
+              className="px-3 py-1 text-[#7A5C2E] font-bold border-b border-[#C6A664]/60"
+            >
+              blocos
+            </th>
+            <th
+              rowSpan={3}
+              className="px-3 py-2 text-[#7A5C2E] font-bold border-l border-[#C6A664]/60 align-middle whitespace-nowrap"
+            >
+              total
+            </th>
+          </tr>
+          <tr>
+            {hasBlocks ? (
+              blocksState.closedBlocks.map((pieces, idx) => (
+                <th
+                  key={`block-${idx}-${pieces}`}
+                  className="px-3 py-1 text-center text-[#2D2A26] font-semibold border-b border-t border-[#C6A664]/40 whitespace-nowrap"
+                >
+                  bloco {idx + 1}
+                </th>
+              ))
+            ) : (
+              <th className="px-3 py-1 text-center text-[#8C8275] font-normal border-b border-t border-[#C6A664]/40">
+                —
+              </th>
+            )}
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            {hasBlocks ? (
+              blocksState.closedBlocks.map((pieces, idx) => (
+                <td
+                  key={`qty-${idx}-${pieces}`}
+                  className="px-3 py-1 text-center text-[#2D2A26] border-t border-[#C6A664]/40 whitespace-nowrap"
+                >
+                  <strong>{pieces}</strong> peça(s)
+                </td>
+              ))
+            ) : (
+              <td className="px-3 py-1 text-center text-[#8C8275] border-t border-[#C6A664]/40">
+                nenhuma peça separada
+              </td>
+            )}
+            <td className="px-3 py-1 text-center font-bold text-[#7A5C2E] bg-[#FDFBF7] border-l border-t border-[#C6A664]/40 whitespace-nowrap">
+              {closedTotal} peça(s)
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  )
 
   const renderPhoto = (product: Product, alt: string) => {
     const photo = getProductDisplayPhoto(product)
@@ -624,6 +738,35 @@ export default function ResellerDeliveryPage() {
               </p>
             </CardHeader>
             <CardContent className="p-4 space-y-4">
+              {/* Topo da lista da maleta: Separar Bloco + quadro de totais + conferência */}
+              <div className="flex items-start gap-3 flex-wrap">
+                <Button
+                  type="button"
+                  onClick={() => void handleSeparateBlock()}
+                  disabled={isCreatingBlock || totalPieces === 0}
+                  className="bg-[#C6A664] hover:bg-[#B09050] text-white text-xs h-9 shadow-sm shrink-0"
+                >
+                  {isCreatingBlock ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" /> Separando...
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="h-4 w-4" /> Separar Bloco
+                    </>
+                  )}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setConferenceOpen(true)}
+                  className="border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8] text-xs h-9 shrink-0"
+                >
+                  <ClipboardCheck className="h-4 w-4" /> Conferência
+                </Button>
+                {blocksSummary}
+              </div>
+
               {isLoadingDraft ? (
                 <div className="py-8 flex items-center justify-center text-xs text-[#8C8275] gap-2">
                   <Loader2 className="h-4 w-4 animate-spin" /> Carregando rascunho salvo...
@@ -737,6 +880,13 @@ export default function ResellerDeliveryPage() {
         photos={lightboxPhotos}
         initialIndex={lightboxIndex}
         title={lightboxTitle}
+      />
+
+      <ConferenceModal
+        open={conferenceOpen}
+        onClose={() => setConferenceOpen(false)}
+        resellerId={resellerId}
+        draftItems={draftItems}
       />
     </div>
   )

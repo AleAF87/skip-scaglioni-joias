@@ -1,3 +1,5 @@
+import pb from '@/lib/pocketbase/client'
+
 /**
  * Blocos da montagem da maleta — organização VISUAL apenas.
  *
@@ -5,10 +7,10 @@
  * corte em um bloco fechado (com a quantidade de peças daquele trecho). Depois
  * do corte, novas peças entram como "bloco em aberto" e assim por diante.
  *
- * Persistência: localStorage (o usuário não pediu para salvar blocos no banco).
- * Um registro por revendedora+operador. A limpeza acontece ao confirmar a
- * entrega oficial ou ao clicar em "Nova Montagem" — nunca afeta o rascunho do
- * PocketBase nem a entrega oficial.
+ * Persistência: PocketBase, coleção `delivery_blocks` (um registro por bloco,
+ * com `seq` = ordem de criação e `pieces` = qtde de peças daquele bloco).
+ * A limpeza acontece ao confirmar a entrega oficial ou ao clicar em "Nova
+ * Montagem" — nunca afeta o rascunho do PocketBase nem a entrega oficial.
  */
 
 export interface DeliveryBlocksState {
@@ -18,51 +20,59 @@ export interface DeliveryBlocksState {
   openBlockPieces: number
 }
 
-const STORAGE_PREFIX = 'maleta-blocos'
-
-function storageKey(resellerId: string): string {
-  return `${STORAGE_PREFIX}:${resellerId}`
+interface BlockRecord {
+  id: string
+  reseller: string
+  owner: string
+  seq: number
+  pieces: number
 }
 
-function readState(resellerId: string): DeliveryBlocksState {
-  try {
-    const raw = localStorage.getItem(storageKey(resellerId))
-    if (!raw) return { closedBlocks: [], openBlockPieces: 0 }
-    const parsed = JSON.parse(raw) as Partial<DeliveryBlocksState>
-    if (!parsed || !Array.isArray(parsed.closedBlocks)) {
-      return { closedBlocks: [], openBlockPieces: 0 }
-    }
-    return {
-      closedBlocks: parsed.closedBlocks.map((n) => Math.max(0, Number(n) || 0)),
-      openBlockPieces: Math.max(0, Number(parsed.openBlockPieces) || 0),
-    }
-  } catch {
-    return { closedBlocks: [], openBlockPieces: 0 }
-  }
-}
-
-function writeState(resellerId: string, state: DeliveryBlocksState) {
-  try {
-    localStorage.setItem(storageKey(resellerId), JSON.stringify(state))
-  } catch {
-    /* localStorage indisponível — blocos seguem só em memória */
+function toState(records: BlockRecord[]): DeliveryBlocksState {
+  const sorted = [...records].sort((a, b) => a.seq - b.seq)
+  return {
+    closedBlocks: sorted.map((r) => Math.max(0, Number(r.pieces) || 0)),
+    openBlockPieces: 0,
   }
 }
 
 export const deliveryBlocksService = {
-  get(resellerId: string): DeliveryBlocksState {
-    return readState(resellerId)
+  /** Carrega os blocos fechados da revendedora (ordem de criação). */
+  async get(resellerId: string): Promise<DeliveryBlocksState> {
+    const records = await pb.collection('delivery_blocks').getFullList<BlockRecord>({
+      filter: `reseller = '${resellerId}'`,
+      sort: 'seq',
+    })
+    return toState(records)
   },
 
-  save(resellerId: string, state: DeliveryBlocksState) {
-    writeState(resellerId, state)
+  /** Fecha um bloco com as peças lançadas desde o último corte. */
+  async addBlock(resellerId: string, pieces: number): Promise<DeliveryBlocksState> {
+    const existing = await pb.collection('delivery_blocks').getFullList<BlockRecord>({
+      filter: `reseller = '${resellerId}'`,
+      sort: 'seq',
+    })
+    const nextSeq = existing.reduce((max, r) => Math.max(max, Number(r.seq) || 0), 0) + 1
+    await pb.collection('delivery_blocks').create<BlockRecord>({
+      reseller: resellerId,
+      owner: pb.authStore.record?.id,
+      seq: nextSeq,
+      pieces: Math.max(0, Math.round(pieces)),
+    })
+    return toState([
+      ...existing,
+      { id: 'new', reseller: resellerId, owner: '', seq: nextSeq, pieces },
+    ])
   },
 
-  clear(resellerId: string) {
-    try {
-      localStorage.removeItem(storageKey(resellerId))
-    } catch {
-      /* noop */
+  /** Apaga todos os blocos da revendedora (entrega concluída / nova montagem). */
+  async clear(resellerId: string) {
+    const records = await pb.collection('delivery_blocks').getFullList<BlockRecord>({
+      filter: `reseller = '${resellerId}'`,
+      fields: 'id',
+    })
+    for (const rec of records) {
+      await pb.collection('delivery_blocks').delete(rec.id)
     }
   },
 }

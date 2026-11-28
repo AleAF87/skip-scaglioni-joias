@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-28T20:11:50.059Z",
+  "generatedAt": "2026-11-28T20:29:13.799Z",
   "collections": [
     {
       "name": "users",
@@ -2807,6 +2807,60 @@
         {
           "name": "payload_json",
           "type": "json",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "created",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate"]
+        },
+        {
+          "name": "updated",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate", "onUpdate"]
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "name": "delivery_blocks",
+      "type": "base",
+      "apiRules": {
+        "list": "@request.auth.id != '' && (owner = @request.auth.id || @request.auth.role = 'admin' || @request.auth.role = 'superadmin')",
+        "view": "@request.auth.id != '' && (owner = @request.auth.id || @request.auth.role = 'admin' || @request.auth.role = 'superadmin')",
+        "create": "@request.auth.id != '' && @request.body.owner = @request.auth.id",
+        "update": "@request.auth.id != '' && (owner = @request.auth.id || @request.auth.role = 'admin' || @request.auth.role = 'superadmin')",
+        "delete": "@request.auth.id != '' && (owner = @request.auth.id || @request.auth.role = 'admin' || @request.auth.role = 'superadmin')"
+      },
+      "fields": [
+        {
+          "name": "reseller",
+          "type": "relation",
+          "required": true,
+          "system": false,
+          "collectionRef": "resellers"
+        },
+        {
+          "name": "owner",
+          "type": "relation",
+          "required": true,
+          "system": false,
+          "collectionRef": "users"
+        },
+        {
+          "name": "seq",
+          "type": "number",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "pieces",
+          "type": "number",
           "required": true,
           "system": false
         },
