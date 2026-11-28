@@ -65,6 +65,24 @@ export default function ResellerDeliveryPage() {
   const [termModalOpen, setTermModalOpen] = useState(false)
   const [loadingTermDelivery, setLoadingTermDelivery] = useState(false)
 
+  // ===== Rascunho automático da maleta (localStorage, uma chave por revendedora) =====
+  // Salva itens/quantidades/observações a cada mudança; ao reabrir a página oferece
+  // restaurar. Limpo ao salvar a entrega com sucesso ou ao descartar.
+  const draftKey = 'reseller-delivery-draft:v1:' + resellerId
+  const [draftFound, setDraftFound] = useState(() => {
+    if (!resellerId) return false
+    try {
+      const raw = localStorage.getItem('reseller-delivery-draft:v1:' + resellerId)
+      if (!raw) return false
+      const parsed = JSON.parse(raw)
+      return (
+        parsed?.resellerId === resellerId && Array.isArray(parsed.items) && parsed.items.length > 0
+      )
+    } catch {
+      return false
+    }
+  })
+
   // Barcode Scanner State - Modal de Entrega
   const [deliveryBarcodeScan, setDeliveryBarcodeScan] = useState('')
   const [deliveryScanAlert, setDeliveryScanAlert] = useState<string | null>(null)
@@ -289,19 +307,30 @@ export default function ResellerDeliveryPage() {
     0,
   )
 
+  // Fila de 1 slot: se o operador escanear de novo enquanto a leitura anterior
+  // ainda está consultando o banco, o código NÃO se perde — processa em seguida.
+  const pendingScanRef = useRef<string>('')
   const processCode = async (code: string) => {
-    if (!code.trim() || saving.current || busy.current) return
+    const trimmed = (code || '').trim()
+    if (!trimmed || saving.current) return
+    if (busy.current) {
+      pendingScanRef.current = trimmed
+      return
+    }
     busy.current = true
     setIsSearchingDeliveryBarcode(true)
     try {
-      const ok = await handleDeliveryCameraScan(code, { viaCamera: false })
-      if (ok === true) toast.success('+1 lido: ' + code)
-      else toast.error('Não foi possível adicionar ' + code)
+      const ok = await handleDeliveryCameraScan(trimmed, { viaCamera: false })
+      if (ok === true) toast.success('+1 lido: ' + trimmed)
+      else toast.error('Não foi possível adicionar ' + trimmed)
     } catch {
       setDeliveryScanAlert('Erro ao pesquisar código de barras.')
     } finally {
       busy.current = false
       setIsSearchingDeliveryBarcode(false)
+      const next = pendingScanRef.current
+      pendingScanRef.current = ''
+      if (next) void processCode(next)
     }
   }
   const processRef = useRef(processCode)
@@ -327,9 +356,15 @@ export default function ResellerDeliveryPage() {
       first = 0,
       last = 0
     let timer: number | undefined
+    const inBarcodeField = (el: HTMLElement | null) =>
+      !!el && el === deliveryBarcodeInputRef.current
     const typing = () => {
       const el = document.activeElement as HTMLElement | null
-      return !!el && (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable)
+      if (!el) return false
+      // Rajada com o foco no próprio campo do leitor é LEITURA (não digitação humana):
+      // processa pelo buffer global e limpa o campo — não depende de clicar no campo.
+      if (inBarcodeField(el)) return false
+      return ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable
     }
     const rearm = () => {
       window.clearTimeout(timer)
@@ -354,7 +389,11 @@ export default function ResellerDeliveryPage() {
         if (buffer.length >= 4 && now - first < 1000) {
           e.preventDefault()
           e.stopPropagation()
-          void processRef.current(buffer)
+          const code = buffer
+          buffer = ''
+          // Substitui o valor do campo: a próxima leitura nunca concatena com a anterior.
+          setDeliveryBarcodeScan('')
+          void processRef.current(code)
         }
         buffer = ''
         rearm()
@@ -367,6 +406,10 @@ export default function ResellerDeliveryPage() {
       if (!buffer || now - last > 60 || now - first >= 1000) {
         buffer = ''
         first = now
+      } else if (inBarcodeField(document.activeElement as HTMLElement | null)) {
+        // Continuação de rajada com o campo focado: impede o caractere de entrar no
+        // campo (o código processado vem do buffer; o campo é limpo no Enter da leitura).
+        e.preventDefault()
       }
       buffer += e.key
       last = now
@@ -466,6 +509,13 @@ export default function ResellerDeliveryPage() {
         signer_name: currentReseller.name,
       })
       dirty.current = false
+      // Entrega salva: o rascunho automático da maleta deixa de existir.
+      try {
+        localStorage.removeItem(draftKey)
+      } catch {
+        /* ignora */
+      }
+      setDraftFound(false)
       setDeliveryItems([])
       setDeliveryNotes('')
       setDeliverySignature(null)
@@ -516,6 +566,75 @@ export default function ResellerDeliveryPage() {
     setTermDelivery(null)
     navigate(backUrl, { replace: true })
   }
+
+  // ===== Rascunho: restaurar / descartar / auto-save =====
+  const handleDiscardDraft = () => {
+    try {
+      localStorage.removeItem(draftKey)
+    } catch {
+      /* ignora */
+    }
+    setDraftFound(false)
+  }
+  const handleRestoreDraft = () => {
+    try {
+      const raw = localStorage.getItem(draftKey)
+      const parsed = raw ? JSON.parse(raw) : null
+      const restored = (Array.isArray(parsed?.items) ? parsed.items : []).filter(
+        (it: any) => it?.product?.id,
+      )
+      if (restored.length === 0) {
+        handleDiscardDraft()
+        return
+      }
+      setDeliveryItems(
+        restored.map((it: any) => {
+          const prod = it.product as Product
+          const qty = Number(it.quantity) || 1
+          // Reabre no estoque atual: se o saldo caiu, limita à quantidade disponível.
+          const max = Number(prod.quantity)
+          const safeQty = Number.isFinite(max) && max > 0 ? Math.min(qty, max) : qty
+          return {
+            product: prod,
+            quantity: safeQty,
+            selling_price: Number(it.selling_price) || prod.selling_price || 0,
+          }
+        }),
+      )
+      if (typeof parsed?.notes === 'string') setDeliveryNotes(parsed.notes)
+      setDraftFound(false)
+      toast.success('Rascunho restaurado: ' + restored.length + ' item(ns) da maleta.')
+    } catch {
+      handleDiscardDraft()
+    }
+  }
+  // Auto-save do rascunho: a cada item adicionado/removido, quantidade alterada ou
+  // observação digitada. Cesta vazia (fora da oferta de rascunho) apaga o rascunho.
+  useEffect(() => {
+    if (!currentReseller || !resellerId) return
+    try {
+      if (deliveryItems.length > 0) {
+        if (draftFound) setDraftFound(false)
+        localStorage.setItem(
+          draftKey,
+          JSON.stringify({
+            resellerId,
+            savedAt: new Date().toISOString(),
+            notes: deliveryNotes,
+            items: deliveryItems.map((it) => ({
+              product: it.product,
+              quantity: it.quantity,
+              selling_price: it.selling_price,
+            })),
+          }),
+        )
+      } else if (!draftFound) {
+        localStorage.removeItem(draftKey)
+      }
+    } catch {
+      /* cota/JSON inválido: rascunho é best-effort, nunca bloqueia a página */
+    }
+  }, [deliveryItems, deliveryNotes, draftFound, currentReseller, resellerId, draftKey])
   const totalDeliveryItemsCount = deliveryItems.reduce((acc, it) => acc + it.quantity, 0)
   const totalDeliveryValue = deliveryItems.reduce(
     (acc, it) => acc + it.quantity * it.selling_price,
@@ -545,6 +664,39 @@ export default function ResellerDeliveryPage() {
         <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-900 text-sm">
           Pendência financeira: {formatCurrency(pendingBalance)}. Confirmação necessária antes de
           registrar.
+        </div>
+      )}
+      {/* Rascunho automático: oferta de recuperação da maleta em preparo */}
+      {draftFound && !termDelivery && (
+        <div
+          className="rounded-lg border border-sky-300 bg-sky-50 p-3 flex flex-col sm:flex-row sm:items-center gap-3"
+          role="status"
+        >
+          <Boxes className="h-5 w-5 text-sky-700 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-bold text-sky-900">Rascunho encontrado</p>
+            <p className="text-xs text-sky-800 mt-0.5">
+              Há uma maleta em preparo salva automaticamente para {currentReseller.name}. Restaurar
+              os itens e quantidades?
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2 shrink-0">
+            <Button
+              size="sm"
+              onClick={handleRestoreDraft}
+              className="bg-sky-700 hover:bg-sky-800 text-white text-xs h-9"
+            >
+              Restaurar
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={handleDiscardDraft}
+              className="border-sky-600 text-sky-800 hover:bg-sky-100 text-xs h-9"
+            >
+              Descartar
+            </Button>
+          </div>
         </div>
       )}
       {/* Pós-salvamento: entrega já registrada; impressão do termo é OPCIONAL.
@@ -604,7 +756,7 @@ export default function ResellerDeliveryPage() {
                       <Barcode className="h-4 w-4 text-[#7A5C2E]" />
                       Modo Leitor de Código de Barras
                       <span className="text-[10px] font-normal text-[#2E7D4F] bg-emerald-100 px-1.5 py-0.5 rounded">
-                        Ativo (Auto-Foco)
+                        Ativo (Global)
                       </span>
                     </Label>
                     <span className="text-[10px] text-[#6B655E]">Cada leitura = +1 na cesta</span>
@@ -626,7 +778,7 @@ export default function ResellerDeliveryPage() {
                     <Barcode className="absolute left-3 top-2.5 h-4 w-4 text-[#7A5C2E]" />
                     <Input
                       ref={deliveryBarcodeInputRef}
-                      placeholder="Escaneie o código de barras com o leitor físico (Enter automático)..."
+                      placeholder="Escaneie o código de barras — vale de qualquer lugar da tela..."
                       value={deliveryBarcodeScan}
                       onChange={(e) => setDeliveryBarcodeScan(e.target.value)}
                       onKeyDown={handleDeliveryBarcodeKeyDown}
