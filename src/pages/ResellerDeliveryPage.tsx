@@ -34,6 +34,14 @@ import { formatCurrency, getFileUrl, getProductDisplayPhoto } from '@/lib/format
 import { isExactCodeMatch } from '@/lib/barcodeSearch'
 import { getProductFullName } from '@/types/labelContent'
 import { Product, Reseller, ResellerStockItem } from '@/types'
+import { useAuth } from '@/contexts/AuthContext'
+import { ScanAudioSelector } from '@/components/resellers/ScanAudioSelector'
+import {
+  ScanAudioMode,
+  getScanAudioMode,
+  playScanFeedback,
+  saveScanAudioMode,
+} from '@/lib/scanAudioFeedback'
 
 /**
  * Montagem da Maleta (página dedicada /revendedoras/entrega?reseller=<id>).
@@ -70,6 +78,7 @@ function blockDividerLabel(blockIndex: number, pieces: number): string {
 export default function ResellerDeliveryPage() {
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
+  const { user } = useAuth()
   const resellerId = searchParams.get('reseller') || ''
 
   const [reseller, setReseller] = useState<Reseller | null>(null)
@@ -98,6 +107,18 @@ export default function ResellerDeliveryPage() {
     openBlockPieces: 0,
   })
   const [isCreatingBlock, setIsCreatingBlock] = useState(false)
+
+  // Retorno sonoro da leitura (por usuário, salvo no localStorage)
+  const [audioMode, setAudioMode] = useState<ScanAudioMode>('mute')
+  const audioModeRef = useRef<ScanAudioMode>('mute')
+  audioModeRef.current = audioMode
+  useEffect(() => {
+    setAudioMode(getScanAudioMode(user?.id))
+  }, [user?.id])
+  const handleAudioModeChange = (mode: ScanAudioMode) => {
+    setAudioMode(mode)
+    saveScanAudioMode(user?.id, mode)
+  }
 
   // Modal de conferência
   const [conferenceOpen, setConferenceOpen] = useState(false)
@@ -183,8 +204,8 @@ export default function ResellerDeliveryPage() {
   // Inclusão de produto na maleta (persiste no PocketBase na hora)
   // ---------------------------------------------------------------------
   const addProductToBasket = useCallback(
-    async (prod: Product) => {
-      if (!resellerId) return
+    async (prod: Product): Promise<boolean> => {
+      if (!resellerId) return false
       const existing = draftItems.find((it) => isSameBasketProduct(it.product, prod))
       const stockQty = prod.quantity ?? 0
       try {
@@ -194,7 +215,7 @@ export default function ResellerDeliveryPage() {
             setScanAlert(
               `Estoque geral possui apenas ${stockQty} unidade(s) de "${prod.code}". Não é possível adicionar mais.`,
             )
-            return
+            return false
           }
           setDraftItems((prev) =>
             prev.map((it) => (it.id === existing.id ? { ...it, quantity: newQty } : it)),
@@ -206,7 +227,7 @@ export default function ResellerDeliveryPage() {
             setScanAlert(
               `Peça "${prod.code} — ${prod.description || prod.nome_produto}" sem saldo disponível no estoque geral (0 unidades).`,
             )
-            return
+            return false
           }
           const item = await deliveryDraftService.add(resellerId, prod, 1, prod.selling_price || 0)
           // Sempre no TOPO da lista (mais recente primeiro)
@@ -214,9 +235,11 @@ export default function ResellerDeliveryPage() {
           toast.success(`Adicionada à maleta: ${prod.code}`)
         }
         setScanAlert(null)
+        return true
       } catch (err) {
         console.error('Erro ao persistir item da maleta:', err)
         toast.error('Falha ao salvar o item no PocketBase. Tente novamente.')
+        return false
       }
     },
     [draftItems, resellerId],
@@ -295,6 +318,7 @@ export default function ResellerDeliveryPage() {
               resolved.message ||
                 `Código possui variações (${resolved.variations.map((v) => v.variacao).join(', ')}). Leia o código completo da variação.`,
             )
+            void playScanFeedback(audioModeRef.current, 'failed', code)
             return
           }
         } catch {
@@ -309,6 +333,7 @@ export default function ResellerDeliveryPage() {
         }
         if (!found) {
           setScanAlert(`Código "${code}" não encontrado no cadastro de produtos.`)
+          void playScanFeedback(audioModeRef.current, 'notFound', code)
           return
         }
         // Código-base de produto com variações não movimenta estoque: exige a variação
@@ -319,9 +344,11 @@ export default function ResellerDeliveryPage() {
           setScanAlert(
             `O código "${found.code}" possui variações. Leia o código completo da variação (ex.: "${found.code} Aro 16").`,
           )
+          void playScanFeedback(audioModeRef.current, 'failed', code)
           return
         }
-        await addProductToBasket(found)
+        const added = await addProductToBasket(found)
+        void playScanFeedback(audioModeRef.current, added ? 'ok' : 'failed', code, found)
       } finally {
         setIsProcessingScan(false)
       }
@@ -598,6 +625,9 @@ export default function ResellerDeliveryPage() {
           Rascunho salvo automaticamente no servidor
         </Badge>
       </div>
+
+      {/* Retorno sonoro da leitura (bipe e voz) */}
+      <ScanAudioSelector value={audioMode} onChange={handleAudioModeChange} />
 
       {/* Leitor de código de barras — lê sem precisar de foco no campo */}
       <Card className="border-[#C6A664]/60 bg-[#FDFBF7]">

@@ -1,0 +1,180 @@
+import { Product } from '@/types'
+
+/**
+ * Retorno sonoro das leituras na montagem da maleta.
+ * - Bipes gerados com Web Audio API (oscilador), sem arquivos externos.
+ * - Voz com SpeechSynthesis em pt-BR; sem voz pt-BR cai para a voz padrão.
+ * - A voz só fala depois do bipe terminar.
+ */
+
+export type ScanAudioMode = 'mute' | 'beep' | 'voice-code' | 'voice-name'
+
+export const SCAN_AUDIO_MODES: { value: ScanAudioMode; label: string }[] = [
+  { value: 'mute', label: 'Mudo' },
+  { value: 'beep', label: 'Apenas bipe' },
+  { value: 'voice-code', label: 'Voz: código de barras' },
+  { value: 'voice-name', label: 'Voz: categoria e nome' },
+]
+
+/** ok = peça adicionada; notFound = código não encontrado; failed = encontrada, mas não adicionada */
+export type ScanOutcome = 'ok' | 'notFound' | 'failed'
+
+const DEFAULT_MODE: ScanAudioMode = 'mute'
+const VOICE_NOT_FOUND = 'Produto não encontrado'
+const SPEECH_TIMEOUT_MS = 8000
+
+function storageKey(userId: string | null | undefined): string {
+  return `maleta-scan-audio:${userId || 'anon'}`
+}
+
+/** Lê a escolha salva do usuário; qualquer valor inválido volta para "Mudo". */
+export function getScanAudioMode(userId: string | null | undefined): ScanAudioMode {
+  try {
+    const raw = window.localStorage.getItem(storageKey(userId))
+    const found = SCAN_AUDIO_MODES.find((m) => m.value === raw)
+    return found ? found.value : DEFAULT_MODE
+  } catch {
+    return DEFAULT_MODE
+  }
+}
+
+export function saveScanAudioMode(userId: string | null | undefined, mode: ScanAudioMode): void {
+  try {
+    window.localStorage.setItem(storageKey(userId), mode)
+  } catch {
+    /* armazenamento indisponível — a escolha vale só nesta sessão */
+  }
+}
+
+let audioCtx: AudioContext | null = null
+
+function getAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null
+  if (!audioCtx) {
+    const Ctor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!Ctor) return null
+    try {
+      audioCtx = new Ctor()
+    } catch {
+      return null
+    }
+  }
+  if (audioCtx.state === 'suspended') void audioCtx.resume().catch(() => undefined)
+  return audioCtx
+}
+
+function playTone(ctx: AudioContext, freq: number, startAt: number, duration: number): void {
+  const osc = ctx.createOscillator()
+  const gain = ctx.createGain()
+  osc.type = 'sine'
+  osc.frequency.setValueAtTime(freq, startAt)
+  gain.gain.setValueAtTime(0.0001, startAt)
+  gain.gain.exponentialRampToValueAtTime(0.25, startAt + 0.01)
+  gain.gain.exponentialRampToValueAtTime(0.0001, startAt + duration)
+  osc.connect(gain)
+  gain.connect(ctx.destination)
+  osc.start(startAt)
+  osc.stop(startAt + duration + 0.02)
+}
+
+/**
+ * Toca o bipe: certo = tom agudo curto; erro = dois tons graves.
+ * Retorna a duração aproximada em ms para sequenciar a voz depois.
+ */
+function playBeep(kind: 'ok' | 'error'): number {
+  const ctx = getAudioContext()
+  if (!ctx) return 0
+  const t = ctx.currentTime + 0.01
+  if (kind === 'ok') {
+    playTone(ctx, 2200, t, 0.12)
+    return 130
+  }
+  playTone(ctx, 330, t, 0.2)
+  playTone(ctx, 330, t + 0.26, 0.2)
+  return 480
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/** Fala o texto em pt-BR. Sem voz pt-BR instalada, usa a voz padrão do aparelho. */
+export function speakText(text: string): Promise<void> {
+  return new Promise((resolve) => {
+    if (
+      !text ||
+      typeof window === 'undefined' ||
+      !('speechSynthesis' in window) ||
+      typeof SpeechSynthesisUtterance === 'undefined'
+    ) {
+      resolve()
+      return
+    }
+    const synth = window.speechSynthesis
+    const utt = new SpeechSynthesisUtterance(text)
+    utt.lang = 'pt-BR'
+    try {
+      const voice = synth
+        .getVoices()
+        .find((v) => v.lang.toLowerCase().replace('_', '-').startsWith('pt-br'))
+      if (voice) utt.voice = voice
+    } catch {
+      /* sem lista de vozes — usa a padrão */
+    }
+    const timer = window.setTimeout(resolve, SPEECH_TIMEOUT_MS)
+    const done = () => {
+      window.clearTimeout(timer)
+      resolve()
+    }
+    utt.onend = done
+    utt.onerror = done
+    try {
+      synth.cancel()
+      synth.speak(utt)
+    } catch {
+      done()
+    }
+  })
+}
+
+/** "Categoria, Nome do produto" (ex.: "Anel, Solitário Ouro 18k"); sem categoria, só o nome. */
+export function getSpokenCategoryAndName(p: Product): string {
+  const name = (p.nome_produto || p.description || '').trim()
+  const links = p.expand?.['product_category_links(product)'] || []
+  const categoryName = links.find((l) => l.expand?.category?.name)?.expand?.category?.name?.trim()
+  return categoryName ? `${categoryName}, ${name}` : name
+}
+
+/** Texto que a voz deve falar para o modo e resultado escolhidos (null = não fala). */
+export function getScanSpeechText(
+  mode: ScanAudioMode,
+  outcome: ScanOutcome,
+  code: string,
+  product?: Product | null,
+): string | null {
+  if (mode === 'voice-code') return code || null
+  if (mode === 'voice-name') {
+    if (outcome === 'notFound') return VOICE_NOT_FOUND
+    if (outcome === 'ok' && product) return getSpokenCategoryAndName(product) || null
+  }
+  return null
+}
+
+/**
+ * Dispara o feedback da leitura: bipe primeiro e, em seguida, a voz (se o modo tiver voz).
+ */
+export async function playScanFeedback(
+  mode: ScanAudioMode,
+  outcome: ScanOutcome,
+  code: string,
+  product?: Product | null,
+): Promise<void> {
+  if (mode === 'mute') return
+  const ms = playBeep(outcome === 'ok' ? 'ok' : 'error')
+  const speech = getScanSpeechText(mode, outcome, code, product)
+  if (!speech) return
+  if (ms > 0) await wait(ms + 80)
+  await speakText(speech)
+}
