@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-28T16:44:41.405Z",
+  "generatedAt": "2026-11-28T17:18:53.802Z",
   "collections": [
     {
       "name": "users",
@@ -2676,6 +2676,70 @@
         }
       ],
       "indexes": ["CREATE INDEX idx_stock_movements_product ON stock_movements (product)"]
+    },
+    {
+      "name": "reseller_delivery_drafts",
+      "type": "base",
+      "apiRules": {
+        "list": "@request.auth.id != \"\" && (owner = @request.auth.id || @request.auth.role = \"admin\" || @request.auth.role = \"superadmin\")",
+        "view": "@request.auth.id != \"\" && (owner = @request.auth.id || @request.auth.role = \"admin\" || @request.auth.role = \"superadmin\")",
+        "create": "@request.auth.id != \"\" && @request.body.owner = @request.auth.id",
+        "update": "@request.auth.id != \"\" && (owner = @request.auth.id || @request.auth.role = \"admin\" || @request.auth.role = \"superadmin\")",
+        "delete": "@request.auth.id != \"\" && (owner = @request.auth.id || @request.auth.role = \"admin\" || @request.auth.role = \"superadmin\")"
+      },
+      "fields": [
+        {
+          "name": "reseller",
+          "type": "relation",
+          "required": true,
+          "system": false,
+          "collectionRef": "resellers"
+        },
+        {
+          "name": "owner",
+          "type": "relation",
+          "required": true,
+          "system": false,
+          "collectionRef": "users"
+        },
+        {
+          "name": "product_id",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "variation_id",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "added_seq",
+          "type": "number",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "quantity",
+          "type": "number",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "selling_price",
+          "type": "number",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "product_json",
+          "type": "json",
+          "required": true,
+          "system": false
+        }
+      ],
+      "indexes": []
     }
   ]
 }
