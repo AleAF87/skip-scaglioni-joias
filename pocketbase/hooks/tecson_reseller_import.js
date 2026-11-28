@@ -285,11 +285,13 @@ routerAdd(
           outcome.product = matches[0]
           if (entry.variation) {
             const variationRecord = findVariation(appLike, matches[0].id, entry.variation)
-            if (!variationRecord) {
-              outcome.status = 'new_variation'
-              return outcome
+            if (variationRecord) {
+              outcome.variation = variationRecord
             }
-            outcome.variation = variationRecord
+            // v0.0.304: variação derivada do COD_PRODUTO sem correspondente NÃO é
+            // mais classificada como 'new_variation' — o sufixo vira apenas texto
+            // no campo 'variacao' do produto (igual ao produto novo). Nenhuma
+            // variação fantasma quantity=0 é criada.
           }
           outcome.status = qty === 0 ? 'existing_zero' : 'existing'
           return outcome
@@ -343,16 +345,20 @@ routerAdd(
             continue
           }
 
-          if (outcome.status === 'new_variation') {
+          // v0.0.304: o status 'new_variation' não existe mais — a variação
+          // derivada do COD_PRODUTO sem correspondente no produto NUNCA é criada
+          // (era a fonte das variações fantasma quantity=0). O sufixo vai apenas
+          // como texto no campo 'variacao' do produto (v. bloco existente abaixo).
+          if (entry.variation && outcome.status === 'existing' && !outcome.variation) {
             result.skipped.push({
               line: line,
               code: entry.cod_produto_original,
               barcode: entry.barcode_original,
-              reason: 'Prévia: variação nova no produto existente (' + entry.variation + ')',
+              reason:
+                'Prévia: sufixo "' +
+                entry.variation +
+                '" vai só como texto no campo variação do produto — nenhuma variação é criada.',
             })
-            result.variations_created++
-            if (qty > 0) result.products_updated++
-            continue
           }
 
           // existing / existing_zero
@@ -520,20 +526,21 @@ routerAdd(
               result.variations_created++
             }
           } else {
-            // Produto existente: variação derivada do COD_PRODUTO, se houver.
+            // Produto existente: usa a variação REAL do produto quando o sufixo
+            // do COD_PRODUTO casar com uma existente. v0.0.304: quando NÃO casar,
+            // NADA é criado em product_variations (era a fonte das variações
+            // fantasma quantity=0 que bloqueiam o scanner da maleta) — o sufixo
+            // vira apenas texto no campo 'variacao' do produto, como já ocorre
+            // no produto novo.
             if (entry.variation) {
               variationRecord = findVariation(txApp, product.id, entry.variation)
-              if (!variationRecord) {
-                isNewVariation = true
-                const colVar = txApp.findCollectionByNameOrId('product_variations')
-                const varRec = new Record(colVar)
-                varRec.set('product', product.id)
-                varRec.set('sku', entry.cod_produto_original || entry.barcode_original)
-                varRec.set('attributes', JSON.stringify({ Variacao: entry.variation }))
-                varRec.set('price', parseFloat(row.selling_price) || 0)
-                varRec.set('quantity', 0)
-                txApp.save(varRec)
-                result.variations_created++
+              if (!variationRecord && !product.getString('variacao')) {
+                product.set('variacao', entry.variation)
+                product.set(
+                  'nome_original_tecson',
+                  row.description || product.getString('nome_original_tecson'),
+                )
+                txApp.save(product)
               }
             }
             // Auditoria: grava o código de barras da Tecson se o produto não tinha.
