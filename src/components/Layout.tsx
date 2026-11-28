@@ -33,6 +33,7 @@ import {
   PackagePlus,
   List,
   FileDown,
+  ScanBarcode,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -266,6 +267,7 @@ export default function Layout() {
         { to: '/produtos', label: 'Cadastrar Produtos', icon: PackagePlus },
         { to: '/estoque', label: 'Estoque', icon: Boxes },
         { to: '/etiquetas', label: 'Gerar Etiquetas', icon: Tag },
+        { to: '/consulta-produto', label: 'Consulta por Código', icon: ScanBarcode },
         {
           to: '/revendedoras',
           label: 'Revendedoras',
@@ -338,6 +340,7 @@ export default function Layout() {
         ...(canManageInternal && !isReseller
           ? [{ to: '/etiquetas', label: 'Gerar Etiquetas', icon: Tag }]
           : []),
+        { to: '/consulta-produto', label: 'Consulta por Código', icon: ScanBarcode },
 
         // PÁGINA UNIFICADA: Revendedoras (substitui Consignações e Entregas)
         {
@@ -395,6 +398,7 @@ export default function Layout() {
           },
         ]),
     { to: '/vitrine', label: 'Vitrine', icon: Store },
+    { to: '/consulta-produto', label: 'Consulta', icon: ScanBarcode },
     { to: '/perfil', label: 'Perfil', icon: User },
   ]
   const handleLogout = () => {

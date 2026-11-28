@@ -43,6 +43,7 @@ import ResellerDeliveryPage from '@/pages/ResellerDeliveryPage'
 import ResellerConferencePage from '@/pages/ResellerConferencePage'
 import PublicResellerStore from '@/pages/PublicResellerStore'
 import InstallAppPage from '@/pages/InstallAppPage'
+import ProductLookupPage from '@/pages/ProductLookupPage'
 
 export default function App() {
   return (
@@ -168,6 +169,16 @@ export default function App() {
                 element={
                   <ProtectedRoute allowedRoles={['admin', 'operator']}>
                     <BarcodeLabelsPage />
+                  </ProtectedRoute>
+                }
+              />
+
+              {/* Consulta de produto por código de barras (operador/admin e revendedor) */}
+              <Route
+                path="consulta-produto"
+                element={
+                  <ProtectedRoute allowedRoles={['admin', 'operator', 'reseller']}>
+                    <ProductLookupPage />
                   </ProtectedRoute>
                 }
               />
