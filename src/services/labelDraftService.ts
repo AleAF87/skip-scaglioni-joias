@@ -76,13 +76,18 @@ export const labelDraftService = {
   },
 
   /** Adiciona um item ao rascunho (grava na hora, sem botão). */
-  async addDraftItem(productId: string, payload: unknown, quantity: number): Promise<string> {
+  async addDraftItem(
+    productId: string,
+    payload: unknown,
+    quantity: number,
+    addedSeq?: number,
+  ): Promise<string> {
     const created = await pb.collection(COLLECTION).create<LabelRecord>({
       owner: pb.authStore.record?.id,
       kind: 'draft',
       product_id: productId,
       quantity,
-      added_seq: Date.now(),
+      added_seq: addedSeq ?? Date.now(),
       payload_json: JSON.stringify(payload),
     })
     return created.id

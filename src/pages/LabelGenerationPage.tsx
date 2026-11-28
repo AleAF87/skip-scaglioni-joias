@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react'
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import {
   Printer,
   Plus,
@@ -14,7 +14,7 @@ import {
 } from 'lucide-react'
 import { productService } from '@/services/productService'
 import { Product } from '@/types'
-import { formatDate } from '@/lib/formatters'
+import { formatDate, formatDateTime, formatCurrency } from '@/lib/formatters'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent } from '@/components/ui/card'
@@ -36,7 +36,6 @@ import {
 } from '@/components/labels/LabelCalibrationSettings'
 import { LABEL_TEMPLATES, LabelTemplateModel } from '@/types/labels'
 import {
-  DEFAULT_LABEL_CONTENT,
   LabelContentOptions,
   getProductFullName,
   getProductVariationBadge,
@@ -45,6 +44,12 @@ import { getProductBarcodeValue } from '@/lib/barcodeSearch'
 import { BarcodeScannerModal } from '@/components/pos/BarcodeScannerModal'
 import { BarcodeBatchUploadModal } from '@/components/labels/BarcodeBatchUploadModal'
 import { MatchResult } from '@/lib/barcodeBatchMatcher'
+import {
+  labelDraftService,
+  LabelDraftItem,
+  LabelHistoryPayload,
+} from '@/services/labelDraftService'
+import { History } from 'lucide-react'
 
 // Categoria principal do produto (primeiro link com categoria expandida).
 function productCategoryName(p: Product): string {
@@ -76,16 +81,44 @@ function productCategoryName(p: Product): string {
  *   50 resultados do servidor; colunas: Código, Nome, Categoria, Variação,
  *   Estoque atual, Valor unitário, Data de cadastro e Ação.
  * - Impressão via LabelPrintModal (ordem e geometria de folha intocadas).
+ * - v0.0.306: fila em rascunho persistente no PocketBase (labelDraftService /
+ *   coleção label_generation_records, kind='draft') — carregada ao abrir a página
+ *   e gravada automaticamente a cada inclusão/remoção/edição de quantidade, sem
+ *   botão, no mesmo modelo da maleta (deliveryDraftService). As 3 opções de
+ *   conteúdo (código, nome/categoria, preço) iniciam MARCADAS.
+ * - v0.0.306: histórico das últimas 10 impressões (kind='history') — gravado ao
+ *   clicar em 'Imprimir Agora' dentro da prévia, sem duplicar lista idêntica
+ *   consecutiva, e listado no card 'Histórico de impressões' da página.
  * - A4349 intocada: grade 7×18, margens 13/8/14/8mm e arte do backup, com o
  *   único padding direito interno de 2,5mm (pedido explícito do usuário).
  */
 export default function LabelGenerationPage() {
   // ---------- Fila de impressão ----------
+  // Rascunho persistente (PocketBase): enquanto o carregamento inicial roda, a
+  // edição de fila fica bloqueada (draftReady=false) para não sobrescrever o
+  // que está salvo.
   const [queue, setQueue] = useState<PrintQueueItem[]>([])
+  const [draftLoading, setDraftLoading] = useState(true)
   const [templateId, setTemplateId] = useState<string>('A4349')
-  const [contentOptions, setContentOptions] = useState<LabelContentOptions>(DEFAULT_LABEL_CONTENT)
+  // Pedido do usuário (item 7): os 3 checkboxes iniciam SEMPRE marcados —
+  // o usuário desmarca se não quiser imprimir aquele dado.
+  const [contentOptions, setContentOptions] = useState<LabelContentOptions>({
+    showCode: true,
+    showFullName: true,
+    showSellingPrice: true,
+  })
   const [printOpen, setPrintOpen] = useState(false)
   const [calibrationOpen, setCalibrationOpen] = useState(false)
+  const [historyEntries, setHistoryEntries] = useState<
+    Array<{ id: string; payload: LabelHistoryPayload }>
+  >([])
+  const [historyLoading, setHistoryLoading] = useState(true)
+  // seq. monotônico para added_seq — Date.now() pode repetir em cliques rápidos.
+  const seqRef = useRef(Date.now())
+  const nextSeq = () => {
+    seqRef.current += 1
+    return seqRef.current
+  }
 
   // ---------- Ajustes avançados de impressão (calibração, EBF23) ----------
   // Offsets manuais SOMADOS aos valores-base do gabarito (0 = sem ajuste).
@@ -133,6 +166,9 @@ export default function LabelGenerationPage() {
   const [batchOpen, setBatchOpen] = useState(false)
   const [batchProducts, setBatchProducts] = useState<Product[]>([])
   const [batchLoading, setBatchLoading] = useState(false)
+
+  /** Id local → id do registro no rascunho (para o lote, que grava async). */
+  const localIdByProductIdRef = useRef(new Map<string, string>())
 
   const template: LabelTemplateModel = LABEL_TEMPLATES[templateId] || LABEL_TEMPLATES.A4349
 
@@ -222,7 +258,7 @@ export default function LabelGenerationPage() {
   const toQueueItem = useCallback((p: Product, qty?: number): PrintQueueItem => {
     const barcodeValue = getProductBarcodeValue(p)
     return {
-      id: `${p.id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      id: `local-${p.id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       type: 'product',
       productId: p.id,
       code: p.code || barcodeValue,
@@ -235,22 +271,74 @@ export default function LabelGenerationPage() {
     }
   }, [])
 
+  // Reconstrói um item da fila a partir do snapshot do rascunho (PocketBase).
+  const fromDraft = useCallback((d: LabelDraftItem): PrintQueueItem => {
+    const p = (d.product_json || {}) as Partial<Product>
+    const barcodeValue = getProductBarcodeValue(p as Product)
+    return {
+      id: d.id, // id do registro do rascunho no PocketBase
+      type: 'product',
+      productId: p.id || '',
+      code: p.code || barcodeValue,
+      barcodeValue,
+      skuEcommerce: p.sku_novo || '',
+      description: p.description || '',
+      fullName: getProductFullName(p as Product),
+      price: p.selling_price || 0,
+      quantity: d.quantity,
+    }
+  }, [])
+
+  // ---------- Rascunho persistente (PocketBase, sem botão) ----------
+  // Carrega a fila salva do usuário (label_generation_records kind='draft') ao
+  // abrir a página e o histórico de impressões (kind='history').
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      try {
+        const items = await labelDraftService.listDraft()
+        if (!cancelled) setQueue(items.map(fromDraft))
+      } catch (err) {
+        console.error('Erro ao carregar rascunho de etiquetas:', err)
+        if (!cancelled) toast({ title: 'Não foi possível carregar o rascunho salvo de etiquetas.' })
+      } finally {
+        if (!cancelled) setDraftLoading(false)
+      }
+      try {
+        const hist = await labelDraftService.listHistory()
+        if (!cancelled) setHistoryEntries(hist)
+      } catch {
+        /* histórico é informativo — falha silenciosa */
+      } finally {
+        if (!cancelled) setHistoryLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [fromDraft])
+
   // Produto vai ao TOPO da fila, com a quantidade = estoque atual.
   // Produto JÁ presente na fila: ignora (não duplica).
+  // Persiste no rascunho na hora, sem botão (troca o id local pelo id real).
   const addProductToQueue = useCallback(
-    (p: Product) => {
-      let added = false
-      setQueue((prev) => {
-        if (prev.some((i) => i.type === 'product' && i.productId === p.id)) return prev
-        added = true
-        return [toQueueItem(p), ...prev]
-      })
-      if (added) toast({ title: `Etiqueta adicionada: ${p.code || p.description}` })
+    async (p: Product) => {
+      if (queuedProductIds.has(p.id)) return
+      const localItem = toQueueItem(p)
+      setQueue((prev) => [localItem, ...prev])
+      toast({ title: `Etiqueta adicionada: ${p.code || p.description}` })
+      try {
+        const draftId = await labelDraftService.addDraftItem(p.id, p, localItem.quantity, nextSeq())
+        setQueue((prev) => prev.map((i) => (i.id === localItem.id ? { ...i, id: draftId } : i)))
+      } catch (err) {
+        console.error('Erro ao salvar item do rascunho de etiquetas:', err)
+        toast({ title: 'Item adicionado à fila, mas falhou ao salvar no rascunho.' })
+      }
     },
-    [toQueueItem],
+    [queuedProductIds, toQueueItem],
   )
 
-  // Etiqueta em branco vai ao FINAL da fila.
+  // Etiqueta em branco vai ao FINAL da fila (não persiste — só na impressão).
   const addBlankToQueue = useCallback(() => {
     setQueue((prev) => [
       ...prev,
@@ -269,13 +357,77 @@ export default function LabelGenerationPage() {
 
   const removeFromQueue = useCallback((id: string) => {
     setQueue((prev) => prev.filter((i) => i.id !== id))
+    // Rascunho: itens de produto com id de registro no PocketBase são apagados
+    // do servidor na hora (itens locais/etiquetas em branco não têm registro).
+    if (!id.startsWith('blank-') && !id.startsWith('local-')) {
+      labelDraftService.removeDraftItem(id).catch((err) => {
+        console.error('Erro ao remover item do rascunho de etiquetas:', err)
+      })
+    }
   }, [])
 
-  const updateQueueQty = useCallback((id: string, qty: number) => {
+  // Edição de quantidade: aceita campo vazio/não numérico DURANTE a digitação
+  // (sem forçar mínimo a cada tecla — digitar 3 sobre 1 não vira mais 13).
+  const updateQueueQty = useCallback((id: string, raw: string) => {
     setQueue((prev) =>
-      prev.map((i) => (i.id === id ? { ...i, quantity: Math.max(1, Math.floor(qty || 1)) } : i)),
+      prev.map((i) => {
+        if (i.id !== id) return i
+        if (raw.trim() === '') return { ...i, quantity: '' as unknown as number }
+        const n = parseInt(raw, 10)
+        return Number.isNaN(n) ? { ...i, quantity: '' as unknown as number } : { ...i, quantity: n }
+      }),
     )
   }, [])
+
+  // Ao sair do campo (ou Enter): aplica o mínimo 1 e grava no rascunho.
+  const commitQueueQty = useCallback((id: string) => {
+    let finalQty = 1
+    setQueue((prev) =>
+      prev.map((i) => {
+        if (i.id !== id) return i
+        const n = Math.max(1, Math.floor(Number(i.quantity) || 1))
+        finalQty = n
+        return { ...i, quantity: n }
+      }),
+    )
+    if (!id.startsWith('blank-') && !id.startsWith('local-')) {
+      labelDraftService.updateDraftQuantity(id, finalQty).catch((err) => {
+        console.error('Erro ao atualizar quantidade no rascunho de etiquetas:', err)
+      })
+    }
+  }, [])
+
+  // Limpa a fila inteira (botão 'Limpar fila') e apaga o rascunho no servidor.
+  const clearQueue = useCallback(() => {
+    setQueue([])
+    labelDraftService.clearDraft().catch((err) => {
+      console.error('Erro ao limpar o rascunho de etiquetas:', err)
+      toast({ title: 'Fila limpa na tela, mas falhou ao limpar o rascunho salvo.' })
+    })
+  }, [])
+
+  // Histórico de impressões: chamado pelo LabelPrintModal no clique de
+  // 'Imprimir Agora' (a folha de calibração não registra). Recarrega a lista.
+  const handlePrinted = useCallback(() => {
+    labelDraftService
+      .recordPrint(
+        queue.map((i) => ({
+          code: i.type === 'empty' ? '(em branco)' : i.code || '(sem código)',
+          quantity: Math.max(1, Math.floor(Number(i.quantity) || 1)),
+          description: i.description,
+          fullName: i.fullName,
+        })),
+        {
+          showCode: contentOptions.showCode,
+          showFullName: contentOptions.showFullName,
+          showSellingPrice: contentOptions.showSellingPrice,
+        },
+        templateId,
+      )
+      .then(() => labelDraftService.listHistory())
+      .then((hist) => setHistoryEntries(hist))
+      .catch((err) => console.error('Erro ao atualizar histórico de impressões:', err))
+  }, [queue, contentOptions, templateId])
 
   // ---------- Leitor de código (mesmo comportamento do PDV/Estoque) ----------
   const handleScan = useCallback(async (barcode: string): Promise<boolean> => {
@@ -392,7 +544,22 @@ export default function LabelGenerationPage() {
           prev.filter((i) => i.type === 'product' && i.productId).map((i) => i.productId as string),
         )
         const fresh = matched.filter((p) => !already.has(p.id))
-        return [...fresh.map((p) => toQueueItem(p)), ...prev]
+        // Persiste cada novo item do lote no rascunho (sem botão).
+        const localItems = fresh.map((p) => toQueueItem(p))
+        for (let idx = 0; idx < fresh.length; idx++) {
+          const p = fresh[idx]
+          const localItem = localItems[idx]
+          localIdByProductIdRef.current.set(p.id, localItem.id)
+          labelDraftService
+            .addDraftItem(p.id, p, localItem.quantity, nextSeq())
+            .then((draftId) => {
+              setQueue((cur) => cur.map((i) => (i.id === localItem.id ? { ...i, id: draftId } : i)))
+            })
+            .catch((err) => {
+              console.error('Erro ao salvar item do lote no rascunho:', err)
+            })
+        }
+        return [...localItems, ...prev]
       })
       toast({
         title: `${result.matchedCount} produto(s) adicionado(s) de ${result.totalInputCodes} códigos da lista; ${result.unmatchedCount} sem correspondência.`,
@@ -752,7 +919,7 @@ export default function LabelGenerationPage() {
             <h2 className="text-sm font-bold text-[#2D2A26]">
               Fila de impressão{' '}
               <span className="text-[#6B655E] font-normal">
-                (produtos no topo · brancas no final)
+                (produtos no topo · brancas no final · salva automaticamente)
               </span>
             </h2>
             {queue.length > 0 && (
@@ -760,7 +927,7 @@ export default function LabelGenerationPage() {
                 type="button"
                 variant="ghost"
                 size="sm"
-                onClick={() => setQueue([])}
+                onClick={clearQueue}
                 className="h-8 text-[#B3261E] hover:bg-[#B3261E]/10"
               >
                 Limpar fila
@@ -782,7 +949,9 @@ export default function LabelGenerationPage() {
                 {queue.length === 0 ? (
                   <tr>
                     <td colSpan={4} className="py-10 text-center text-[#6B655E]">
-                      Fila vazia. Adicione produtos pela busca ou etiquetas em branco.
+                      {draftLoading
+                        ? 'Carregando rascunho salvo…'
+                        : 'Fila vazia. Adicione produtos pela busca ou etiquetas em branco.'}
                     </td>
                   </tr>
                 ) : (
@@ -814,7 +983,16 @@ export default function LabelGenerationPage() {
                           min={1}
                           inputMode="numeric"
                           value={item.quantity}
-                          onChange={(e) => updateQueueQty(item.id, parseInt(e.target.value, 10))}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onChange={(e) => updateQueueQty(item.id, e.target.value)}
+                          onBlur={() => commitQueueQty(item.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              commitQueueQty(item.id)
+                              ;(e.currentTarget as HTMLInputElement).blur()
+                            }
+                          }}
                           className="h-8 w-16 mx-auto text-center"
                           aria-label={`Quantidade de etiquetas — ${item.type === 'empty' ? 'em branco' : item.code}`}
                         />
@@ -833,6 +1011,63 @@ export default function LabelGenerationPage() {
                       </td>
                     </tr>
                   ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Histórico das últimas 10 impressões (kind='history') */}
+      <Card className="border-[#E5DFD5] bg-white shadow-xs">
+        <CardContent className="p-0">
+          <div className="px-4 py-3 border-b border-[#E5DFD5] flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-[#2D2A26] flex items-center gap-2">
+              <History className="h-4 w-4 text-[#7A5C2E]" />
+              Histórico de impressões
+              <span className="text-[#6B655E] font-normal">(últimas 10)</span>
+            </h2>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-[#E5DFD5] bg-[#FDFBF7] text-left text-xs uppercase tracking-wide text-[#6B655E]">
+                  <th className="py-2.5 px-4 font-semibold">Data/hora</th>
+                  <th className="py-2.5 px-4 font-semibold">Itens impressos</th>
+                  <th className="py-2.5 px-4 font-semibold text-center">Etiquetas</th>
+                </tr>
+              </thead>
+              <tbody>
+                {historyEntries.length === 0 ? (
+                  <tr>
+                    <td colSpan={3} className="py-8 text-center text-[#6B655E]">
+                      {historyLoading
+                        ? 'Carregando histórico…'
+                        : 'Nenhuma impressão registrada ainda.'}
+                    </td>
+                  </tr>
+                ) : (
+                  historyEntries.map(({ id, payload }) => {
+                    const totalQty = payload.items.reduce(
+                      (acc, it) => acc + Math.max(1, Math.floor(Number(it.quantity) || 1)),
+                      0,
+                    )
+                    return (
+                      <tr key={id} className="border-b border-[#F3EAD8]">
+                        <td className="py-2 px-4 text-xs whitespace-nowrap text-[#6B655E]">
+                          {formatDateTime(payload.printedAt)}
+                        </td>
+                        <td className="py-2 px-4 text-[#2D2A26]">
+                          {payload.items
+                            .map((it) => `${it.code}${it.quantity > 1 ? ` ×${it.quantity}` : ''}`)
+                            .join(', ')}
+                        </td>
+                        <td className="py-2 px-4 text-center font-mono text-xs font-semibold text-[#2D2A26]">
+                          {totalQty}
+                        </td>
+                      </tr>
+                    )
+                  })
                 )}
               </tbody>
             </table>
@@ -865,6 +1100,7 @@ export default function LabelGenerationPage() {
         items={queue}
         contentOptions={contentOptions}
         manualOffsets={manualOffsets}
+        onPrinted={handlePrinted}
       />
 
       {/* Folha de calibração EBF23 — 40 posições numeradas, sem dados reais */}

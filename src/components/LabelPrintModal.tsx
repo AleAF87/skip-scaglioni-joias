@@ -50,6 +50,13 @@ interface LabelPrintModalProps {
    * dados de produto — para conferência física da impressão.
    */
   calibrationSheet?: boolean
+
+  /**
+   * Chamado quando o usuário clica em 'Imprimir Agora' (após window.print()).
+   * A página usa para gravar o histórico das últimas 10 impressões
+   * (labelDraftService.recordPrint). A folha de calibração NÃO registra.
+   */
+  onPrinted?: () => void
 }
 
 export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
@@ -60,6 +67,7 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
   contentOptions,
   manualOffsets = { marginTop: 0, marginLeft: 0, gapHorizontal: 0, gapVertical: 0 },
   calibrationSheet = false,
+  onPrinted,
 }) => {
   const [zoom, setZoom] = React.useState<number>(100)
 
@@ -227,6 +235,9 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
 
   const handlePrint = () => {
     window.print()
+    // Histórico de impressões (v0.0.306): grava APÓS abrir a janela de
+    // impressão — a folha de calibração não registra.
+    if (!isCalibration) onPrinted?.()
   }
 
   // Aviso específico EBF23: papel CARTA (não A4) na impressora.
