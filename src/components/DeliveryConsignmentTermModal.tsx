@@ -337,6 +337,15 @@ export const DeliveryConsignmentTermModal: React.FC<DeliveryConsignmentTermModal
             id="delivery-consignment-term-print-area"
             className="mx-auto bg-white text-[#2D2A26] shadow print:shadow-none w-full max-w-[820px] print:max-w-none px-6 py-8 sm:px-10 sm:py-12 print:px-0 print:py-0"
           >
+            {/* Nome da revendedora: grande e centralizado no topo da primeira página */}
+            {resellerName && (
+              <h2
+                className="text-center font-serif font-bold text-2xl sm:text-3xl print:text-3xl leading-tight text-[#2D2A26] mb-4 print:mb-5 break-inside-avoid"
+                aria-label={`Revendedora: ${resellerName}`}
+              >
+                {resellerName}
+              </h2>
+            )}
             {/* Cabeçalho da empresa */}
             <div className="flex items-start justify-between gap-4 border-b-2 border-[#7A5C2E] pb-4">
               <div className="flex items-start gap-3">
@@ -375,11 +384,6 @@ export const DeliveryConsignmentTermModal: React.FC<DeliveryConsignmentTermModal
                 <p className="text-[11px] text-[#6B655E]">
                   Data: {formatDateTime(delivery.created)}
                 </p>
-                {(delivery.expand?.operator?.name || delivery.expand?.operator?.email) && (
-                  <p className="text-[11px] text-[#6B655E]">
-                    Operador: {delivery.expand?.operator?.name || delivery.expand?.operator?.email}
-                  </p>
-                )}
               </div>
             </div>
 
@@ -551,16 +555,11 @@ export const DeliveryConsignmentTermModal: React.FC<DeliveryConsignmentTermModal
                 </div>
               </div>
 
-              {/* Assinatura do responsável/operador */}
+              {/* Assinatura da empresa (sem nome de operador) */}
               <div className="flex flex-col items-center justify-end">
                 <div className="h-14" />
                 <div className="w-full border-t border-[#2D2A26] pt-1 mt-0.5 text-center">
-                  <p className="text-[11px] font-bold text-[#2D2A26]">
-                    {delivery.expand?.operator?.name ||
-                      delivery.expand?.operator?.email ||
-                      'Responsável pela entrega'}
-                  </p>
-                  <p className="text-[10px] text-[#6B655E]">Scaglioni Joias</p>
+                  <p className="text-[11px] font-bold text-[#2D2A26]">Scaglioni Joias</p>
                 </div>
               </div>
             </div>

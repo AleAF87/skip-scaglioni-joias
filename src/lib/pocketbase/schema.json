@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-28T18:41:00.685Z",
+  "generatedAt": "2026-11-28T19:02:08.278Z",
   "collections": [
     {
       "name": "users",
@@ -2734,6 +2734,78 @@
         },
         {
           "name": "product_json",
+          "type": "json",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "created",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate"]
+        },
+        {
+          "name": "updated",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate", "onUpdate"]
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "name": "label_generation_records",
+      "type": "base",
+      "apiRules": {
+        "list": "@request.auth.id != \"\" && (owner = @request.auth.id || @request.auth.role = \"admin\" || @request.auth.role = \"superadmin\")",
+        "view": "@request.auth.id != \"\" && (owner = @request.auth.id || @request.auth.role = \"admin\" || @request.auth.role = \"superadmin\")",
+        "create": "@request.auth.id != \"\" && @request.body.owner = @request.auth.id",
+        "update": "@request.auth.id != \"\" && (owner = @request.auth.id || @request.auth.role = \"admin\" || @request.auth.role = \"superadmin\")",
+        "delete": "@request.auth.id != \"\" && (owner = @request.auth.id || @request.auth.role = \"admin\" || @request.auth.role = \"superadmin\")"
+      },
+      "fields": [
+        {
+          "name": "owner",
+          "type": "relation",
+          "required": true,
+          "system": false,
+          "collectionRef": "users"
+        },
+        {
+          "name": "kind",
+          "type": "select",
+          "required": true,
+          "system": false,
+          "selectValues": ["draft", "history"]
+        },
+        {
+          "name": "product_id",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "quantity",
+          "type": "number",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "selling_price",
+          "type": "number",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "added_seq",
+          "type": "number",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "payload_json",
           "type": "json",
           "required": true,
           "system": false
