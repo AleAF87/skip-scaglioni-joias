@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Barcode,
   CheckCircle2,
+  ClipboardCheck,
   Loader2,
   Package,
   RotateCcw,
