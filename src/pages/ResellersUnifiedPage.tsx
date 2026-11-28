@@ -71,6 +71,7 @@ import { TouchSignaturePad } from '@/components/TouchSignaturePad'
 import { DeliveryReceiptModal } from '@/components/DeliveryReceiptModal'
 import { SettlementReceiptModal } from '@/components/SettlementReceiptModal'
 import { ConsignmentContractModal } from '@/components/ConsignmentContractModal'
+import { DeliveryConsignmentTermModal } from '@/components/DeliveryConsignmentTermModal'
 import { ImageLightbox } from '@/components/ImageLightbox'
 import { ResellerFinancialContent } from '@/pages/ResellerFinancial'
 import { ResellerReturnsIssuesContent } from '@/pages/ResellerReturnsAndIssues'
@@ -148,6 +149,8 @@ export default function ResellersUnifiedPage() {
   )
   const [isReceiptOpen, setIsReceiptOpen] = useState(false)
   const [signingDelivery, setSigningDelivery] = useState<ResellerDelivery | null>(null)
+  // Termo de Recebimento de Maleta (romaneio): entrega selecionada para o modal de termo
+  const [termDelivery, setTermDelivery] = useState<ResellerDelivery | null>(null)
 
   // New Delivery Form State
   const [availableProducts, setAvailableProducts] = useState<Product[]>([])
@@ -1294,6 +1297,43 @@ export default function ResellersUnifiedPage() {
             ))}
           </div>
 
+          {/* Entregas em aberto — botão "Termo de Recebimento" por entrega (v0.0.291) */}
+          {openDeliveries.length > 0 && (
+            <div className="space-y-3">
+              <h3 className="font-serif text-sm font-bold text-[#2D2A26] flex items-center gap-2">
+                <FileText className="h-4 w-4 text-[#7A5C2E]" />
+                Entregas em aberto ({openDeliveries.length})
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                {openDeliveries.map((del, idxDel) => (
+                  <div
+                    key={`${del.id || 'sem-id'}-${del.code || 'sem-cod'}-${idxDel}`}
+                    className="border border-[#E5DFD5] rounded-xl bg-white p-3 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-mono text-xs font-bold text-[#7A5C2E] px-2 py-0.5 rounded bg-[#F3EAD8]">
+                        {del.code}
+                      </span>
+                      <p className="text-[11px] text-[#6B655E] mt-1.5 truncate">
+                        {formatDateTime(del.created)} • {del.total_items_count} peça
+                        {del.total_items_count === 1 ? '' : 's'}
+                      </p>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setTermDelivery(del)}
+                      className="shrink-0 text-xs border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8] flex items-center gap-1.5"
+                    >
+                      <FileText className="h-3.5 w-3.5" />
+                      Termo de Recebimento
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Conteúdo das abas */}
           {profileTab === 'financial' && (
             <ResellerFinancialContent reseller={currentReseller} showCatalogButton={false} />
@@ -2038,6 +2078,13 @@ export default function ResellersUnifiedPage() {
           }}
         />
       )}
+
+      {/* MODAL: TERMO DE RECEBIMENTO DE MALETA (prévia A4 + impressão) */}
+      <DeliveryConsignmentTermModal
+        delivery={termDelivery}
+        isOpen={termDelivery !== null}
+        onClose={() => setTermDelivery(null)}
+      />
     </div>
   )
 }
