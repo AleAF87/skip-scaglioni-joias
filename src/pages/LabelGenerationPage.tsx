@@ -41,6 +41,9 @@ import {
   getProductVariationBadge,
 } from '@/types/labelContent'
 import { getProductBarcodeValue } from '@/lib/barcodeSearch'
+import { getProductDisplayPhoto, getFileUrl } from '@/lib/formatters'
+import { ImageLightbox } from '@/components/ImageLightbox'
+import { useAuth } from '@/contexts/AuthContext'
 import { BarcodeScannerModal } from '@/components/pos/BarcodeScannerModal'
 import { BarcodeBatchUploadModal } from '@/components/labels/BarcodeBatchUploadModal'
 import { MatchResult } from '@/lib/barcodeBatchMatcher'
@@ -48,8 +51,9 @@ import {
   labelDraftService,
   LabelDraftItem,
   LabelHistoryPayload,
+  DraftInfo,
 } from '@/services/labelDraftService'
-import { History } from 'lucide-react'
+import { History, ZoomIn, FolderOpen, Users, ImageIcon } from 'lucide-react'
 
 // Categoria principal do produto (primeiro link com categoria expandida).
 function productCategoryName(p: Product): string {
@@ -82,10 +86,17 @@ function productCategoryName(p: Product): string {
  *   Estoque atual, Valor unitário, Data de cadastro e Ação.
  * - Impressão via LabelPrintModal (ordem e geometria de folha intocadas).
  * - v0.0.306: fila em rascunho persistente no PocketBase (labelDraftService /
- *   coleção label_generation_records, kind='draft') — carregada ao abrir a página
- *   e gravada automaticamente a cada inclusão/remoção/edição de quantidade, sem
- *   botão, no mesmo modelo da maleta (deliveryDraftService). As 3 opções de
- *   conteúdo (código, nome/categoria, preço) iniciam MARCADAS.
+ *   coleção label_generation_records, kind='draft'), gravada automaticamente a
+ *   cada inclusão/remoção/edição de quantidade, sem botão, no mesmo modelo da
+ *   maleta (deliveryDraftService). As 3 opções de conteúdo (código, nome/
+ *   categoria, preço) iniciam MARCADAS.
+ * - v0.0.308: rascunho NÃO carrega sozinho ao abrir a página (duas pessoas na
+ *   página ao mesmo tempo não se atrapalham) — carregar é ação do botão
+ *   'Carregar rascunho', que mostra de quem é e quando foi salvo. Qualquer
+ *   usuário pode assumir o rascunho: a partir daí as alterações dele vão com
+ *   owner = ID DELE (o rascunho do operador original permanece intacto —
+ *   regras da coleção liberam list/view p/ autenticados; update/delete só dono).
+ * - v0.0.308: coluna de foto na busca e na fila, com ampliação (lightbox).
  * - v0.0.306: histórico das últimas 10 impressões (kind='history') — gravado ao
  *   clicar em 'Imprimir Agora' dentro da prévia, sem duplicar lista idêntica
  *   consecutiva, e listado no card 'Histórico de impressões' da página.
@@ -94,11 +105,13 @@ function productCategoryName(p: Product): string {
  */
 export default function LabelGenerationPage() {
   // ---------- Fila de impressão ----------
-  // Rascunho persistente (PocketBase): enquanto o carregamento inicial roda, a
-  // edição de fila fica bloqueada (draftReady=false) para não sobrescrever o
-  // que está salvo.
+  // Rascunho persistente (PocketBase), mas NÃO carrega sozinho ao abrir a página:
+  // carregar é ação do botão 'Carregar rascunho' (duas pessoas na página ao
+  // mesmo tempo não se atrapalham). draftInfo mostra de quem é a lista salva.
   const [queue, setQueue] = useState<PrintQueueItem[]>([])
-  const [draftLoading, setDraftLoading] = useState(true)
+  const [draftInfo, setDraftInfo] = useState<DraftInfo | null>(null)
+  const [draftLoading, setDraftLoading] = useState(false) // carregando pelo botão
+  const [draftChecking, setDraftChecking] = useState(true) // buscando info p/ o botão
   const [templateId, setTemplateId] = useState<string>('A4349')
   // Pedido do usuário (item 7): os 3 checkboxes iniciam SEMPRE marcados —
   // o usuário desmarca se não quiser imprimir aquele dado.
@@ -152,6 +165,31 @@ export default function LabelGenerationPage() {
   const [loading, setLoading] = useState(false)
   const [page, setPage] = useState(1)
   const RESULTS_PER_PAGE = 10
+
+  // ---------- Lightbox de fotos (busca e fila) ----------
+  const [lightbox, setLightbox] = useState<{
+    photos: string[]
+    index: number
+    title: string
+  } | null>(null)
+  const openPhotoLightbox = useCallback((photos: string[], index: number, title: string) => {
+    if (photos.length === 0) return
+    setLightbox({ photos, index, title })
+  }, [])
+
+  // Todas as fotos de um produto (image_url + files, na ordem: files primeiro).
+  const productPhotoUrls = useCallback((p: Partial<Product> | null | undefined): string[] => {
+    if (!p) return []
+    const urls: string[] = []
+    if (p.photos && p.photos.length > 0 && p.id) {
+      for (const f of p.photos) {
+        const url = getFileUrl('products', p.id, f)
+        if (url) urls.push(url)
+      }
+    }
+    if (p.image_url) urls.push(p.image_url)
+    return urls
+  }, [])
 
   // ---------- Leitor / destaque ----------
   const [scannerOpen, setScannerOpen] = useState(false)
@@ -255,54 +293,69 @@ export default function LabelGenerationPage() {
   }, [debouncedSearch])
 
   // ---------- Fila: helpers ----------
-  const toQueueItem = useCallback((p: Product, qty?: number): PrintQueueItem => {
-    const barcodeValue = getProductBarcodeValue(p)
-    return {
-      id: `local-${p.id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      type: 'product',
-      productId: p.id,
-      code: p.code || barcodeValue,
-      barcodeValue,
-      skuEcommerce: p.sku_novo || '',
-      description: p.description || '',
-      fullName: getProductFullName(p),
-      price: p.selling_price || 0,
-      quantity: qty ?? Math.max(1, p.quantity || 0),
-    }
-  }, [])
+  const toQueueItem = useCallback(
+    (p: Product, qty?: number): PrintQueueItem => {
+      const barcodeValue = getProductBarcodeValue(p)
+      return {
+        id: `local-${p.id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type: 'product',
+        productId: p.id,
+        code: p.code || barcodeValue,
+        barcodeValue,
+        skuEcommerce: p.sku_novo || '',
+        description: p.description || '',
+        fullName: getProductFullName(p),
+        price: p.selling_price || 0,
+        quantity: qty ?? Math.max(1, p.quantity || 0),
+        photo: productPhotoUrls(p)[0]
+          ? { url: productPhotoUrls(p)[0], alt: p.code || p.description }
+          : undefined,
+        ownedByOther: false,
+      }
+    },
+    [productPhotoUrls],
+  )
 
   // Reconstrói um item da fila a partir do snapshot do rascunho (PocketBase).
-  const fromDraft = useCallback((d: LabelDraftItem): PrintQueueItem => {
-    const p = (d.product_json || {}) as Partial<Product>
-    const barcodeValue = getProductBarcodeValue(p as Product)
-    return {
-      id: d.id, // id do registro do rascunho no PocketBase
-      type: 'product',
-      productId: p.id || '',
-      code: p.code || barcodeValue,
-      barcodeValue,
-      skuEcommerce: p.sku_novo || '',
-      description: p.description || '',
-      fullName: getProductFullName(p as Product),
-      price: p.selling_price || 0,
-      quantity: d.quantity,
-    }
-  }, [])
+  const fromDraft = useCallback(
+    (d: LabelDraftItem): PrintQueueItem => {
+      const p = (d.product_json || {}) as Partial<Product>
+      const barcodeValue = getProductBarcodeValue(p as Product)
+      return {
+        id: d.id, // id do registro do rascunho no PocketBase
+        type: 'product',
+        productId: p.id || '',
+        code: p.code || barcodeValue,
+        barcodeValue,
+        skuEcommerce: p.sku_novo || '',
+        description: p.description || '',
+        fullName: getProductFullName(p as Product),
+        price: p.selling_price || 0,
+        quantity: d.quantity,
+        photo: productPhotoUrls(p)[0]
+          ? { url: productPhotoUrls(p)[0], alt: p.code || p.description }
+          : undefined,
+        ownedByOther: d.ownedByOther,
+      }
+    },
+    [productPhotoUrls],
+  )
 
-  // ---------- Rascunho persistente (PocketBase, sem botão) ----------
-  // Carrega a fila salva do usuário (label_generation_records kind='draft') ao
-  // abrir a página e o histórico de impressões (kind='history').
+  // ---------- Rascunho persistente (PocketBase, só por botão) ----------
+  // Ao abrir: NÃO carrega a fila. Busca só os metadados do rascunho (de quem é
+  // e quando foi salvo) para o botão 'Carregar rascunho' mostrar, além do
+  // histórico de impressões (kind='history', informativo).
   useEffect(() => {
     let cancelled = false
     ;(async () => {
       try {
-        const items = await labelDraftService.listDraft()
-        if (!cancelled) setQueue(items.map(fromDraft))
+        const info = await labelDraftService.getDraftInfo()
+        if (!cancelled) setDraftInfo(info)
       } catch (err) {
-        console.error('Erro ao carregar rascunho de etiquetas:', err)
-        if (!cancelled) toast({ title: 'Não foi possível carregar o rascunho salvo de etiquetas.' })
+        console.error('Erro ao buscar informações do rascunho de etiquetas:', err)
+        if (!cancelled) setDraftInfo(null)
       } finally {
-        if (!cancelled) setDraftLoading(false)
+        if (!cancelled) setDraftChecking(false)
       }
       try {
         const hist = await labelDraftService.listHistory()
@@ -316,7 +369,42 @@ export default function LabelGenerationPage() {
     return () => {
       cancelled = true
     }
-  }, [fromDraft])
+  }, [])
+
+  /**
+   * Botão 'Carregar rascunho': substitui a fila atual pela lista salva no
+   * PocketBase (rascunho global — qualquer usuário pode assumi-lo). A partir
+   * daí, cada alteração (incluir/remover/quantidade) grava com owner = usuário
+   * logado: itens NOVOS viram registros NOVOS dele; o rascunho do operador
+   * original permanece intacto.
+   */
+  const handleLoadDraft = useCallback(async () => {
+    setDraftLoading(true)
+    try {
+      const items = await labelDraftService.listDraft()
+      if (items.length === 0) {
+        setQueue([])
+        setDraftInfo(null)
+        toast({ title: 'Nenhum rascunho salvo no momento.' })
+        return
+      }
+      setQueue(items.map(fromDraft))
+      // Assumiu o rascunho: busca de novo os metadados (owner/updated mudaram
+      // com as gravações dele daqui em diante).
+      labelDraftService
+        .getDraftInfo()
+        .then((info) => setDraftInfo(info))
+        .catch(() => undefined)
+      toast({
+        title: `Rascunho carregado (${items.length} item(ns))${draftInfo ? ` — salvo por ${draftInfo.ownerName}` : ''}.`,
+      })
+    } catch (err) {
+      console.error('Erro ao carregar rascunho de etiquetas:', err)
+      toast({ title: 'Não foi possível carregar o rascunho salvo de etiquetas.' })
+    } finally {
+      setDraftLoading(false)
+    }
+  }, [fromDraft, draftInfo])
 
   // Produto vai ao TOPO da fila, com a quantidade = estoque atual.
   // Produto JÁ presente na fila: ignora (não duplica).
@@ -359,6 +447,7 @@ export default function LabelGenerationPage() {
     setQueue((prev) => prev.filter((i) => i.id !== id))
     // Rascunho: itens de produto com id de registro no PocketBase são apagados
     // do servidor na hora (itens locais/etiquetas em branco não têm registro).
+    // Item de OUTRO usuário (403) continua lá — não é dele para apagar.
     if (!id.startsWith('blank-') && !id.startsWith('local-')) {
       labelDraftService.removeDraftItem(id).catch((err) => {
         console.error('Erro ao remover item do rascunho de etiquetas:', err)
@@ -380,6 +469,8 @@ export default function LabelGenerationPage() {
   }, [])
 
   // Ao sair do campo (ou Enter): aplica o mínimo 1 e grava no rascunho.
+  // Item de OUTRO usuário (403) vira CÓPIA com owner do usuário atual — o novo
+  // id volta para a fila (updateDraftQuantity devolve o id efetivo).
   const commitQueueQty = useCallback((id: string) => {
     let finalQty = 1
     setQueue((prev) =>
@@ -391,9 +482,18 @@ export default function LabelGenerationPage() {
       }),
     )
     if (!id.startsWith('blank-') && !id.startsWith('local-')) {
-      labelDraftService.updateDraftQuantity(id, finalQty).catch((err) => {
-        console.error('Erro ao atualizar quantidade no rascunho de etiquetas:', err)
-      })
+      labelDraftService
+        .updateDraftQuantity(id, finalQty)
+        .then((effectiveId) => {
+          if (effectiveId && effectiveId !== id) {
+            setQueue((prev) =>
+              prev.map((i) => (i.id === id ? { ...i, id: effectiveId, ownedByOther: false } : i)),
+            )
+          }
+        })
+        .catch((err) => {
+          console.error('Erro ao atualizar quantidade no rascunho de etiquetas:', err)
+        })
     }
   }, [])
 
@@ -567,6 +667,7 @@ export default function LabelGenerationPage() {
     },
     [batchProducts, toQueueItem],
   )
+  // (dependência productPhotoUrls já inclusa via toQueueItem)
 
   const contentToggle = (key: keyof LabelContentOptions, labelText: string) => (
     <div key={key} className="flex items-center gap-2">
@@ -600,16 +701,41 @@ export default function LabelGenerationPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={openBatchModal}
-            className="border-[#7A5C2E] text-[#7A5C2E] bg-[#FDFBF7] hover:bg-[#F3EAD8] font-semibold"
-          >
-            <Upload className="h-4 w-4 mr-1.5" />
-            Upload em lote
-          </Button>
+        <div className="flex flex-col items-start md:items-end gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* v0.0.308: rascunho NÃO carrega sozinho — só pelo botão. Mostra de
+                quem é a lista (nome + data da última gravação) para a pessoa
+                saber antes de carregar. */}
+            <div className="flex flex-col items-start md:items-end">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleLoadDraft}
+                disabled={draftLoading || draftChecking}
+                className="border-[#7A5C2E] text-[#7A5C2E] bg-[#FDFBF7] hover:bg-[#F3EAD8] font-semibold"
+                aria-label="Carregar o rascunho salvo da fila de etiquetas"
+              >
+                <FolderOpen className="h-4 w-4 mr-1.5" />
+                {draftLoading ? 'Carregando…' : 'Carregar rascunho'}
+              </Button>
+              {draftInfo && (
+                <span className="text-[11px] text-[#6B655E] mt-0.5 flex items-center gap-1">
+                  <Users className="h-3 w-3 shrink-0" />
+                  Rascunho salvo por {draftInfo.ownerName}
+                  {draftInfo.updatedAt && ` em ${formatDateTime(draftInfo.updatedAt)}`}
+                </span>
+              )}
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={openBatchModal}
+              className="border-[#7A5C2E] text-[#7A5C2E] bg-[#FDFBF7] hover:bg-[#F3EAD8] font-semibold"
+            >
+              <Upload className="h-4 w-4 mr-1.5" />
+              Upload em lote
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -662,6 +788,7 @@ export default function LabelGenerationPage() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-[#E5DFD5] bg-[#FDFBF7] text-left text-xs uppercase tracking-wide text-[#6B655E]">
+                  <th className="py-2.5 px-4 font-semibold">Foto</th>
                   <th className="py-2.5 px-4 font-semibold">Código</th>
                   <th className="py-2.5 px-4 font-semibold">Nome do produto</th>
                   <th className="py-2.5 px-4 font-semibold">Categoria</th>
@@ -675,7 +802,7 @@ export default function LabelGenerationPage() {
               <tbody>
                 {results.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="py-10 text-center text-[#6B655E]">
+                    <td colSpan={9} className="py-10 text-center text-[#6B655E]">
                       {loading ? 'Buscando produtos…' : 'Nenhum produto encontrado.'}
                     </td>
                   </tr>
@@ -694,6 +821,51 @@ export default function LabelGenerationPage() {
                           isHighlighted ? 'bg-[#C6A664]/25 ring-1 ring-inset ring-[#7A5C2E]' : ''
                         }`}
                       >
+                        <td className="py-2.5 px-4">
+                          {(() => {
+                            const urls = productPhotoUrls(p)
+                            const displayPhoto = getProductDisplayPhoto(p)
+                            if (urls.length === 0) {
+                              return displayPhoto ? (
+                                <img
+                                  src={displayPhoto}
+                                  alt={`Foto do produto ${p.code || p.description}`}
+                                  width={48}
+                                  height={48}
+                                  loading="lazy"
+                                  className="h-12 w-12 rounded object-cover border border-[#E5DFD5]"
+                                />
+                              ) : (
+                                <div
+                                  className="h-12 w-12 rounded bg-[#F3EAD8] border border-[#E5DFD5] flex items-center justify-center text-[#B8A88A]"
+                                  aria-hidden="true"
+                                >
+                                  <ImageIcon className="h-4 w-4" />
+                                </div>
+                              )
+                            }
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => openPhotoLightbox(urls, 0, p.code || p.description)}
+                                className="relative group rounded overflow-hidden border border-[#E5DFD5] focus-visible:outline-2 focus-visible:outline-[#7A5C2E]"
+                                aria-label={`Ampliar foto do produto ${p.code || p.description}`}
+                              >
+                                <img
+                                  src={displayPhoto || urls[0]}
+                                  alt=""
+                                  width={48}
+                                  height={48}
+                                  loading="lazy"
+                                  className="h-12 w-12 object-cover"
+                                />
+                                <span className="absolute inset-0 bg-black/0 group-hover:bg-black/25 group-focus-visible:bg-black/25 transition-colors flex items-center justify-center">
+                                  <ZoomIn className="h-4 w-4 text-white opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity" />
+                                </span>
+                              </button>
+                            )
+                          })()}
+                        </td>
                         <td className="py-2.5 px-4">
                           <span className="font-mono text-xs font-bold text-[#7A5C2E]">
                             {p.codigo_barras ||
@@ -940,6 +1112,7 @@ export default function LabelGenerationPage() {
               <thead>
                 <tr className="border-b border-[#E5DFD5] bg-[#FDFBF7] text-left text-xs uppercase tracking-wide text-[#6B655E]">
                   <th className="py-2.5 px-4 font-semibold w-16">#</th>
+                  <th className="py-2.5 px-4 font-semibold">Foto</th>
                   <th className="py-2.5 px-4 font-semibold">Conteúdo</th>
                   <th className="py-2.5 px-4 font-semibold w-24 text-center">Qtd</th>
                   <th className="py-2.5 px-4 font-semibold text-right w-20">Ação</th>
@@ -948,10 +1121,12 @@ export default function LabelGenerationPage() {
               <tbody>
                 {queue.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="py-10 text-center text-[#6B655E]">
+                    <td colSpan={5} className="py-10 text-center text-[#6B655E]">
                       {draftLoading
-                        ? 'Carregando rascunho salvo…'
-                        : 'Fila vazia. Adicione produtos pela busca ou etiquetas em branco.'}
+                        ? 'Carregando rascunho…'
+                        : draftChecking
+                          ? 'Verificando rascunho salvo…'
+                          : 'Fila vazia. Adicione produtos pela busca, etiquetas em branco ou use o botão Carregar rascunho.'}
                     </td>
                   </tr>
                 ) : (
@@ -963,6 +1138,46 @@ export default function LabelGenerationPage() {
                       }`}
                     >
                       <td className="py-2 px-4 font-mono text-xs text-[#6B655E]">{idx + 1}</td>
+                      <td className="py-2 px-4">
+                        {item.type === 'empty' ? (
+                          <div
+                            className="h-12 w-12 rounded bg-[#F3EAD8] border border-[#E5DFD5]"
+                            aria-hidden="true"
+                          />
+                        ) : item.photo?.url ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openPhotoLightbox(
+                                [item.photo!.url],
+                                0,
+                                item.code || item.fullName || item.description,
+                              )
+                            }
+                            className="relative group rounded overflow-hidden border border-[#E5DFD5] focus-visible:outline-2 focus-visible:outline-[#7A5C2E]"
+                            aria-label={`Ampliar foto do produto ${item.code || item.description}`}
+                          >
+                            <img
+                              src={item.photo.url}
+                              alt=""
+                              width={48}
+                              height={48}
+                              loading="lazy"
+                              className="h-12 w-12 object-cover"
+                            />
+                            <span className="absolute inset-0 bg-black/0 group-hover:bg-black/25 group-focus-visible:bg-black/25 transition-colors flex items-center justify-center">
+                              <ZoomIn className="h-4 w-4 text-white opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity" />
+                            </span>
+                          </button>
+                        ) : (
+                          <div
+                            className="h-12 w-12 rounded bg-[#F3EAD8] border border-[#E5DFD5] flex items-center justify-center text-[#B8A88A]"
+                            aria-hidden="true"
+                          >
+                            <ImageIcon className="h-4 w-4" />
+                          </div>
+                        )}
+                      </td>
                       <td className="py-2 px-4">
                         {item.type === 'empty' ? (
                           <span className="text-[#6B655E] italic">Etiqueta em branco</span>
@@ -1113,6 +1328,17 @@ export default function LabelGenerationPage() {
         manualOffsets={manualOffsets}
         calibrationSheet
       />
+
+      {/* v0.0.308: ampliação das fotos (busca e fila) */}
+      {lightbox && (
+        <ImageLightbox
+          open
+          photos={lightbox.photos}
+          initialIndex={lightbox.index}
+          title={lightbox.title}
+          onClose={() => setLightbox(null)}
+        />
+      )}
     </div>
   )
 }

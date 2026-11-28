@@ -19,6 +19,10 @@ export interface PrintQueueItem {
   fullName: string
   price: number
   quantity: number
+  /** Foto do produto (v0.0.308, exibida na fila da página, não na etiqueta). */
+  photo?: { url: string; alt?: string }
+  /** true = registro de rascunho de OUTRO usuário (não pode apagar/editar no servidor). */
+  ownedByOther?: boolean
 }
 
 export interface ManualOffsets {
