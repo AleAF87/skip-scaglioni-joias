@@ -1,1 +1,743 @@
-wrote src/pages/ResellerDeliveryPage.tsx (1 lines) — read the file to see its current content
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { toast } from 'sonner'
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Barcode,
+  CheckCircle2,
+  Loader2,
+  Package,
+  Search,
+  Trash2,
+  ZoomIn,
+} from 'lucide-react'
+
+import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Card, CardContent, CardHeader } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { ImageLightbox } from '@/components/ImageLightbox'
+import { deliveryDraftService, DraftBasketItem } from '@/services/deliveryDraftService'
+import { resellerStockService } from '@/services/resellerStockService'
+import { productService } from '@/services/productService'
+import { formatCurrency, getFileUrl, getProductDisplayPhoto } from '@/lib/formatters'
+import { isExactCodeMatch } from '@/lib/barcodeSearch'
+import { getProductFullName } from '@/types/labelContent'
+import { Product, Reseller, ResellerStockItem } from '@/types'
+
+/**
+ * Montagem da Maleta (página dedicada /revendedoras/entrega?reseller=<id>).
+ *
+ * - Itens adicionados vão sempre para o TOPO da lista (mais recente primeiro).
+ * - Rascunho persistido no PocketBase em tempo real (coleção reseller_delivery_drafts,
+ *   um registro por item) — sem botão salvar; abrir em outro dispositivo mostra a lista.
+ * - Leitor de código de barras global (fase capture): lê sem precisar de foco no campo,
+ *   limpa o valor anterior e inclui o produto automaticamente.
+ * - Fotos com zoom (lightbox) no estoque e na lista da maleta.
+ */
+
+const SCAN_BURST_GAP_MS = 120 // teclas do leitor chegam em rajada (<120ms entre elas)
+const SCAN_MIN_LENGTH = 3
+
+function isSameBasketProduct(a: Product, b: Product): boolean {
+  return a.id === b.id && (a.selected_variation_id || null) === (b.selected_variation_id || null)
+}
+
+function productPhotoUrls(p: Product): string[] {
+  const urls: string[] = []
+  if (p.photos && p.photos.length > 0 && p.id) {
+    p.photos.forEach((f) => urls.push(getFileUrl('products', p.id, f)))
+  }
+  if (urls.length === 0 && p.image_url) urls.push(p.image_url)
+  return urls
+}
+
+export default function ResellerDeliveryPage() {
+  const [searchParams] = useSearchParams()
+  const navigate = useNavigate()
+  const resellerId = searchParams.get('reseller') || ''
+
+  const [reseller, setReseller] = useState<Reseller | null>(null)
+  const [isLoadingContext, setIsLoadingContext] = useState(true)
+  const [contextError, setContextError] = useState<string | null>(null)
+
+  // Estoque geral disponível (picker) + estoque já em posse da revendedora
+  const [availableProducts, setAvailableProducts] = useState<Product[]>([])
+  const [productSearch, setProductSearch] = useState('')
+  const [stockItems, setStockItems] = useState<ResellerStockItem[]>([])
+
+  // Maleta (rascunho no PocketBase) — mais recente primeiro
+  const [draftItems, setDraftItems] = useState<DraftBasketItem[]>([])
+  const [isLoadingDraft, setIsLoadingDraft] = useState(true)
+
+  // Leitor / digitação
+  const [scanInput, setScanInput] = useState('')
+  const [scanAlert, setScanAlert] = useState<string | null>(null)
+  const [isProcessingScan, setIsProcessingScan] = useState(false)
+  const [isSubmittingDelivery, setIsSubmittingDelivery] = useState(false)
+  const [deliveryNotes, setDeliveryNotes] = useState('')
+
+  // Lightbox de fotos
+  const [lightboxOpen, setLightboxOpen] = useState(false)
+  const [lightboxPhotos, setLightboxPhotos] = useState<string[]>([])
+  const [lightboxTitle, setLightboxTitle] = useState('')
+  const [lightboxIndex, setLightboxIndex] = useState(0)
+
+  const openLightbox = (product: Product) => {
+    const urls = productPhotoUrls(product)
+    if (urls.length === 0) return
+    setLightboxPhotos(urls)
+    setLightboxTitle(
+      `${product.code || ''} — ${getProductFullName(product) || product.description || product.nome_produto || 'Joia'}`,
+    )
+    setLightboxIndex(0)
+    setLightboxOpen(true)
+  }
+
+  // ---------------------------------------------------------------------
+  // Carregamento inicial: revendedora, estoque disponível, posse e rascunho
+  // ---------------------------------------------------------------------
+  const loadAvailableProducts = useCallback(async (term = '') => {
+    try {
+      const res = await productService.getProducts({
+        search: term,
+        status: 'available',
+        perPage: 40,
+      })
+      setAvailableProducts(res.items.filter((p) => p.quantity > 0))
+    } catch (err) {
+      console.error('Erro ao carregar produtos:', err)
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    if (!resellerId) {
+      setIsLoadingContext(false)
+      setIsLoadingDraft(false)
+      return
+    }
+    ;(async () => {
+      try {
+        const r = await resellerStockService.getResellerPublicProfile(resellerId)
+        if (!cancelled) setReseller(r)
+      } catch {
+        if (!cancelled) setContextError('Revendedora não encontrada para este link.')
+      } finally {
+        if (!cancelled) setIsLoadingContext(false)
+      }
+      try {
+        const stock = await resellerStockService.getResellerStock(resellerId)
+        if (!cancelled) setStockItems(stock)
+      } catch {
+        /* posse é informativa — falha silenciosa */
+      }
+      try {
+        const drafts = await deliveryDraftService.list(resellerId)
+        if (!cancelled) setDraftItems(drafts)
+      } catch {
+        if (!cancelled) toast.error('Não foi possível carregar o rascunho salvo da maleta.')
+      } finally {
+        if (!cancelled) setIsLoadingDraft(false)
+      }
+      await loadAvailableProducts()
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [resellerId, loadAvailableProducts])
+
+  // ---------------------------------------------------------------------
+  // Inclusão de produto na maleta (persiste no PocketBase na hora)
+  // ---------------------------------------------------------------------
+  const addProductToBasket = useCallback(
+    async (prod: Product) => {
+      if (!resellerId) return
+      const existing = draftItems.find((it) => isSameBasketProduct(it.product, prod))
+      const stockQty = prod.quantity ?? 0
+      try {
+        if (existing) {
+          const newQty = existing.quantity + 1
+          if (newQty > stockQty) {
+            setScanAlert(
+              `Estoque geral possui apenas ${stockQty} unidade(s) de "${prod.code}". Não é possível adicionar mais.`,
+            )
+            return
+          }
+          setDraftItems((prev) =>
+            prev.map((it) => (it.id === existing.id ? { ...it, quantity: newQty } : it)),
+          )
+          await deliveryDraftService.updateQuantity(existing.id, newQty)
+          toast.success(`+1 — ${prod.code} (${newQty} na maleta)`)
+        } else {
+          if (stockQty <= 0) {
+            setScanAlert(
+              `Peça "${prod.code} — ${prod.description || prod.nome_produto}" sem saldo disponível no estoque geral (0 unidades).`,
+            )
+            return
+          }
+          const item = await deliveryDraftService.add(resellerId, prod, 1, prod.selling_price || 0)
+          // Sempre no TOPO da lista (mais recente primeiro)
+          setDraftItems((prev) => [item, ...prev])
+          toast.success(`Adicionada à maleta: ${prod.code}`)
+        }
+        setScanAlert(null)
+      } catch (err) {
+        console.error('Erro ao persistir item da maleta:', err)
+        toast.error('Falha ao salvar o item no PocketBase. Tente novamente.')
+      }
+    },
+    [draftItems, resellerId],
+  )
+
+  const removeDraftItem = async (draftId: string) => {
+    const removed = draftItems.find((it) => it.id === draftId)
+    setDraftItems((prev) => prev.filter((it) => it.id !== draftId))
+    try {
+      await deliveryDraftService.remove(draftId)
+    } catch {
+      toast.error('Falha ao remover o item do rascunho salvo.')
+      if (removed) setDraftItems((prev) => [removed, ...prev.filter((it) => it.id !== draftId)])
+    }
+  }
+
+  const changeDraftQty = async (draftId: string, qty: number) => {
+    const item = draftItems.find((it) => it.id === draftId)
+    if (!item) return
+    const maxQty = item.product.quantity ?? qty
+    const safeQty = Math.max(1, Math.min(qty || 1, maxQty))
+    setDraftItems((prev) =>
+      prev.map((it) => (it.id === draftId ? { ...it, quantity: safeQty } : it)),
+    )
+    try {
+      await deliveryDraftService.updateQuantity(draftId, safeQty)
+    } catch {
+      toast.error('Falha ao atualizar a quantidade no rascunho salvo.')
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Resolução do código lido (leitor físico ou digitação)
+  // ---------------------------------------------------------------------
+  const processScan = useCallback(
+    async (rawCode: string) => {
+      const code = (rawCode || '').trim()
+      if (!code) return
+      setScanInput('')
+      setIsProcessingScan(true)
+      setScanAlert(null)
+      try {
+        let found: Product | undefined = undefined
+        try {
+          const resolved = await productService.resolveBarcode(code)
+          if (resolved?.matched && resolved.product) {
+            found = resolved.product as Product
+          } else if (resolved?.ambiguous && resolved.variations?.length) {
+            setScanAlert(
+              resolved.message ||
+                `Código possui variações (${resolved.variations.map((v) => v.variacao).join(', ')}). Leia o código completo da variação.`,
+            )
+            return
+          }
+        } catch {
+          /* fallback abaixo */
+        }
+        if (!found) {
+          found = availableProducts.find((p) => isExactCodeMatch(p, code))
+        }
+        if (!found) {
+          const res = await productService.getProducts({ search: code, perPage: 10 })
+          found = res.items.find((p) => isExactCodeMatch(p, code))
+        }
+        if (!found) {
+          setScanAlert(`Código "${code}" não encontrado no cadastro de produtos.`)
+          return
+        }
+        // Código-base de produto com variações não movimenta estoque: exige a variação
+        if (
+          !found.selected_variation_id &&
+          (found.expand?.['product_variations(product)'] || []).length > 0
+        ) {
+          setScanAlert(
+            `O código "${found.code}" possui variações. Leia o código completo da variação (ex.: "${found.code} Aro 16").`,
+          )
+          return
+        }
+        await addProductToBasket(found)
+      } finally {
+        setIsProcessingScan(false)
+      }
+    },
+    [availableProducts, addProductToBasket],
+  )
+
+  // Fila de 1 slot: leitura durante consulta pendente não se perde
+  const processScanRef = useRef(processScan)
+  processScanRef.current = processScan
+  const isProcessingRef = useRef(false)
+  const pendingScanRef = useRef<string | null>(null)
+
+  const enqueueScan = useCallback((code: string) => {
+    if (isProcessingRef.current) {
+      pendingScanRef.current = code
+      return
+    }
+    isProcessingRef.current = true
+    void processScanRef.current(code).finally(() => {
+      isProcessingRef.current = false
+      const next = pendingScanRef.current
+      pendingScanRef.current = null
+      if (next) enqueueScan(next)
+    })
+  }, [])
+
+  // ---------------------------------------------------------------------
+  // Leitor global (fase capture): lê em qualquer lugar da página, sem foco.
+  // Rajada de teclas <120ms = leitor; Enter encerra. Limpa o valor anterior.
+  // ---------------------------------------------------------------------
+  useEffect(() => {
+    let buffer = ''
+    let lastKeyTime = 0
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const now = Date.now()
+      const gap = now - lastKeyTime
+      lastKeyTime = now
+
+      if (e.key === 'Enter') {
+        if (buffer.length >= SCAN_MIN_LENGTH) {
+          e.preventDefault()
+          const code = buffer
+          buffer = ''
+          enqueueScan(code)
+        }
+        return
+      }
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        // Nova rajada: descarta buffer velho (limpa o valor anterior da leitura)
+        buffer = gap > SCAN_BURST_GAP_MS ? e.key : buffer + e.key
+        const target = e.target as HTMLElement | null
+        if (
+          buffer.length >= 2 &&
+          target &&
+          (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
+        ) {
+          // Evita duplicar a leitura dentro do campo focado
+          e.preventDefault()
+        }
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [enqueueScan])
+
+  // ---------------------------------------------------------------------
+  // Totais e confirmação da entrega
+  // ---------------------------------------------------------------------
+  const totalPieces = useMemo(
+    () => draftItems.reduce((acc, it) => acc + it.quantity, 0),
+    [draftItems],
+  )
+  const totalValue = useMemo(
+    () => draftItems.reduce((acc, it) => acc + it.quantity * it.selling_price, 0),
+    [draftItems],
+  )
+  const handQty = useMemo(() => stockItems.reduce((acc, it) => acc + it.quantity, 0), [stockItems])
+
+  const handleConfirmDelivery = async () => {
+    if (!resellerId || draftItems.length === 0) return
+    setIsSubmittingDelivery(true)
+    try {
+      await resellerStockService.createDelivery({
+        reseller_id: resellerId,
+        items: draftItems.map((it) => ({
+          product_id: it.product.id,
+          quantity: it.quantity,
+          selling_price: it.selling_price,
+        })),
+        notes: deliveryNotes.trim() || undefined,
+      })
+      await deliveryDraftService.clear(resellerId)
+      setDraftItems([])
+      setDeliveryNotes('')
+      toast.success('Entrega confirmada! Estoque geral debitado e posse da revendedora atualizada.')
+      navigate('/revendedoras?reseller=' + encodeURIComponent(resellerId))
+    } catch (err) {
+      console.error('Erro ao confirmar entrega:', err)
+      toast.error('Falha ao confirmar a entrega. Verifique e tente novamente.')
+    } finally {
+      setIsSubmittingDelivery(false)
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Render
+  // ---------------------------------------------------------------------
+  if (!resellerId) {
+    return (
+      <div className="p-10 text-center space-y-4">
+        <Package className="h-10 w-10 text-[#C6A664] mx-auto" />
+        <p className="text-sm font-semibold text-[#2D2A26]">
+          Nenhuma revendedora selecionada para a montagem da maleta.
+        </p>
+        <Button asChild className="bg-[#7A5C2E] hover:bg-[#634923] text-white">
+          <Link to="/revendedoras">Ir para Revendedoras</Link>
+        </Button>
+      </div>
+    )
+  }
+
+  const photoBox =
+    'relative group h-14 w-14 rounded-lg bg-neutral-100 border border-[#E5DFD5] shrink-0 overflow-hidden flex items-center justify-center'
+
+  const renderPhoto = (product: Product, alt: string) => {
+    const photo = getProductDisplayPhoto(product)
+    if (!photo) {
+      return (
+        <span className={`${photoBox} cursor-default`} aria-hidden="true">
+          <Package className="h-5 w-5 text-[#C6A664]" />
+        </span>
+      )
+    }
+    return (
+      <button
+        type="button"
+        onClick={() => openLightbox(product)}
+        className={`${photoBox} hover:border-[#C6A664] cursor-pointer`}
+        title="Ampliar foto"
+        aria-label={`Ampliar foto de ${alt}`}
+      >
+        <img
+          src={photo}
+          alt={alt}
+          width={56}
+          height={56}
+          className="h-full w-full object-cover group-hover:scale-105 transition-transform"
+        />
+        <span className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white">
+          <ZoomIn className="h-4 w-4" />
+        </span>
+      </button>
+    )
+  }
+
+  return (
+    <div className="p-4 md:p-8 max-w-7xl mx-auto space-y-6">
+      {/* Cabeçalho da página (espaçosa, sem modal) */}
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <div className="flex items-center gap-3">
+          <Button asChild variant="outline" size="icon" className="border-[#E5DFD5]">
+            <Link to="/revendedoras" aria-label="Voltar para Revendedoras">
+              <ArrowLeft className="h-4 w-4" />
+            </Link>
+          </Button>
+          <div>
+            <h1 className="font-serif text-2xl font-bold text-[#2D2A26]">Montagem da Maleta</h1>
+            <p className="text-xs text-[#6B655E]">
+              {isLoadingContext
+                ? 'Carregando revendedora...'
+                : reseller
+                  ? `Revendedora: ${reseller.name}`
+                  : contextError}
+            </p>
+          </div>
+        </div>
+        <Badge variant="outline" className="border-[#C6A664] text-[#7A5C2E] text-xs">
+          Rascunho salvo automaticamente no servidor
+        </Badge>
+      </div>
+
+      {/* Leitor de código de barras — lê sem precisar de foco no campo */}
+      <Card className="border-[#C6A664]/60 bg-[#FDFBF7]">
+        <CardContent className="p-4 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <Label className="text-xs font-bold text-[#7A5C2E] flex items-center gap-1.5">
+              <Barcode className="h-4 w-4" />
+              Leitor de Código de Barras
+              <span className="text-[10px] font-normal text-[#2E7D4F] bg-emerald-100 px-1.5 py-0.5 rounded">
+                Ativo em toda a página
+              </span>
+            </Label>
+            <span className="text-[10px] text-[#6B655E]">
+              Basta disparar o leitor — não precisa clicar no campo
+            </span>
+          </div>
+          <div className="relative">
+            <Barcode className="absolute left-3 top-3 h-4 w-4 text-[#7A5C2E]" />
+            <Input
+              value={scanInput}
+              onChange={(e) => setScanInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  const code = scanInput.trim()
+                  if (code) {
+                    setScanInput('')
+                    void processScan(code)
+                  }
+                }
+              }}
+              placeholder="Ou digite o código aqui e pressione Enter..."
+              className="pl-9 text-sm bg-white border-[#C6A664] focus-visible:ring-[#7A5C2E] font-mono h-10"
+              aria-label="Código de barras da peça"
+            />
+            {isProcessingScan && (
+              <Loader2 className="absolute right-3 top-3 h-4 w-4 text-[#7A5C2E] animate-spin" />
+            )}
+          </div>
+          {scanAlert && (
+            <div className="p-2 rounded-lg bg-red-100 border border-red-300 text-red-900 text-xs font-semibold flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" />
+              <span>{scanAlert}</span>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Coluna esquerda: estoque geral + posse atual */}
+        <div className="lg:col-span-7 space-y-6">
+          <Card className="border-[#E5DFD5] bg-white">
+            <CardHeader className="pb-3 border-b border-[#E5DFD5] bg-[#FDFBF7] space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-serif text-base font-bold text-[#2D2A26]">
+                  Estoque Geral Disponível
+                </h2>
+                <span className="text-[11px] text-[#6B655E]">{availableProducts.length} itens</span>
+              </div>
+              <div className="relative">
+                <Search className="absolute left-3 top-2.5 h-4 w-4 text-[#A8A196]" />
+                <Input
+                  placeholder="Buscar por código ou descrição..."
+                  value={productSearch}
+                  onChange={(e) => {
+                    setProductSearch(e.target.value)
+                    void loadAvailableProducts(e.target.value)
+                  }}
+                  className="pl-9 text-xs bg-white"
+                  aria-label="Buscar produto no estoque geral"
+                />
+              </div>
+            </CardHeader>
+            <CardContent className="p-3 max-h-[420px] overflow-y-auto space-y-2">
+              {availableProducts.length === 0 ? (
+                <p className="text-center py-8 text-xs text-[#8C8275]">
+                  Nenhum produto disponível no estoque geral da loja no momento.
+                </p>
+              ) : (
+                availableProducts.map((prod, idx) => (
+                  <div
+                    key={`${prod.id}-${idx}`}
+                    className="flex items-center justify-between p-2.5 rounded-xl border border-[#E5DFD5] hover:border-[#C6A664] hover:bg-[#FDFBF7] transition-all gap-3"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      {renderPhoto(prod, prod.description || prod.nome_produto || 'Joia')}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-[#7A5C2E]">
+                            {prod.code}
+                          </span>
+                          <span className="text-xs font-semibold text-[#2D2A26] truncate">
+                            {prod.description || prod.nome_produto}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#6B655E] mt-0.5">
+                          Disponível: <strong>{prod.quantity}</strong> un •{' '}
+                          {formatCurrency(prod.selling_price)}
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void addProductToBasket(prod)}
+                      className="text-xs border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8] h-8 px-2.5 shrink-0"
+                    >
+                      Adicionar
+                    </Button>
+                  </div>
+                ))
+              )}
+            </CardContent>
+          </Card>
+
+          <Card className="border-[#E5DFD5] bg-white">
+            <CardHeader className="pb-3 border-b border-[#E5DFD5] bg-[#FDFBF7]">
+              <div className="flex items-center justify-between">
+                <h2 className="font-serif text-base font-bold text-[#2D2A26]">Já em Consignação</h2>
+                <span className="text-[11px] text-[#6B655E]">{handQty} peças em poder</span>
+              </div>
+            </CardHeader>
+            <CardContent className="p-3 max-h-[280px] overflow-y-auto space-y-2">
+              {stockItems.length === 0 ? (
+                <p className="text-center py-6 text-xs text-[#8C8275]">
+                  A revendedora ainda não tem peças em consignação.
+                </p>
+              ) : (
+                stockItems.map((it, idx) => {
+                  const prod = it.expand?.product
+                  if (!prod) return null
+                  return (
+                    <div
+                      key={`${it.id}-${idx}`}
+                      className="flex items-center justify-between p-2.5 rounded-xl border border-[#E5DFD5]/80 gap-3"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        {renderPhoto(prod, prod.description || prod.nome_produto || 'Joia')}
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-[#2D2A26] truncate">
+                            <span className="font-mono font-bold text-[#7A5C2E] mr-2">
+                              {prod.code}
+                            </span>
+                            {prod.description || prod.nome_produto}
+                          </p>
+                          <p className="text-[11px] text-[#6B655E] mt-0.5">
+                            {it.quantity} un •{' '}
+                            {formatCurrency(it.selling_price || prod.selling_price || 0)}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })
+              )}
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* Coluna direita: MALETA (mais recente primeiro, salva no PocketBase) */}
+        <div className="lg:col-span-5">
+          <Card className="border-[#C6A664]/60 bg-white lg:sticky lg:top-6">
+            <CardHeader className="pb-3 border-b border-[#E5DFD5] bg-[#F3EAD8]/40">
+              <div className="flex items-center justify-between">
+                <h2 className="font-serif text-base font-bold text-[#2D2A26]">Maleta</h2>
+                <Badge variant="outline" className="border-[#C6A664] text-[#7A5C2E]">
+                  {totalPieces} peças
+                </Badge>
+              </div>
+              <p className="text-[11px] text-[#6B655E]">
+                Cada peça incluída é salva automaticamente no PocketBase — a lista aparece em
+                qualquer dispositivo desta revendedora.
+              </p>
+            </CardHeader>
+            <CardContent className="p-4 space-y-4">
+              {isLoadingDraft ? (
+                <div className="py-8 flex items-center justify-center text-xs text-[#8C8275] gap-2">
+                  <Loader2 className="h-4 w-4 animate-spin" /> Carregando rascunho salvo...
+                </div>
+              ) : draftItems.length === 0 ? (
+                <div className="py-8 text-center text-xs text-[#8C8275]">
+                  Nenhuma peça adicionada à maleta ainda. Dispare o leitor ou toque em
+                  &ldquo;Adicionar&rdquo;.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+                  {draftItems.map((it) => (
+                    <div
+                      key={it.id}
+                      className="flex items-center justify-between gap-2.5 p-2.5 rounded-lg bg-[#FDFBF7] border border-[#E5DFD5]/80 text-xs"
+                    >
+                      {renderPhoto(
+                        it.product,
+                        it.product.description || it.product.nome_produto || 'Joia',
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="font-semibold text-[#2D2A26] truncate">
+                          {getProductFullName(it.product) ||
+                            it.product.description ||
+                            it.product.nome_produto}
+                        </p>
+                        <p className="text-[11px] text-[#6B655E] flex items-center gap-1.5 flex-wrap">
+                          <span className="font-mono font-bold text-[#7A5C2E]">
+                            {it.product.code}
+                            {it.product.variacao ? ` — ${it.product.variacao}` : ''}
+                          </span>
+                          <span>•</span>
+                          <span>{formatCurrency(it.selling_price)}/un</span>
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <input
+                          type="number"
+                          min="1"
+                          max={it.product.quantity}
+                          value={it.quantity}
+                          onChange={(e) =>
+                            void changeDraftQty(it.id, parseInt(e.target.value, 10) || 1)
+                          }
+                          className="w-12 h-7 text-center rounded border border-[#E5DFD5] text-xs font-bold bg-white"
+                          aria-label={`Quantidade de ${it.product.code}`}
+                        />
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => void removeDraftItem(it.id)}
+                          className="h-7 w-7 text-[#B3261E] hover:bg-[#B3261E]/10"
+                          aria-label={`Remover ${it.product.code} da maleta`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="p-3 bg-[#F3EAD8]/40 rounded-xl border border-[#C6A664]/40 space-y-1 text-xs">
+                <div className="flex justify-between text-[#6B655E]">
+                  <span>Total de Peças:</span>
+                  <strong className="text-[#2D2A26]">{totalPieces} peças</strong>
+                </div>
+                <div className="flex justify-between text-[#6B655E]">
+                  <span>Valor Total da Entrega:</span>
+                  <strong className="text-[#7A5C2E] font-bold text-sm">
+                    {formatCurrency(totalValue)}
+                  </strong>
+                </div>
+              </div>
+
+              <div>
+                <Label className="text-xs text-[#6B655E]">Observações da entrega:</Label>
+                <Input
+                  placeholder="Ex: Entregue no estojo de veludo, kit inicial..."
+                  value={deliveryNotes}
+                  onChange={(e) => setDeliveryNotes(e.target.value)}
+                  className="text-xs mt-1"
+                  aria-label="Observações da entrega"
+                />
+              </div>
+
+              <Button
+                onClick={() => void handleConfirmDelivery()}
+                disabled={isSubmittingDelivery || draftItems.length === 0}
+                className="w-full bg-[#7A5C2E] hover:bg-[#634923] text-white font-medium text-xs h-10 shadow-sm"
+              >
+                {isSubmittingDelivery ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" /> Transferindo Estoque...
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="h-4 w-4" /> Confirmar Entrega e Baixar do Estoque Geral
+                  </>
+                )}
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+
+      <ImageLightbox
+        open={lightboxOpen}
+        onClose={() => setLightboxOpen(false)}
+        photos={lightboxPhotos}
+        initialIndex={lightboxIndex}
+        title={lightboxTitle}
+      />
+    </div>
+  )
+}
