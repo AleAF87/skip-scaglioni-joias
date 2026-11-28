@@ -51,9 +51,16 @@ import {
   labelDraftService,
   LabelDraftItem,
   LabelHistoryPayload,
-  DraftInfo,
+  DraftOwnerSummary,
 } from '@/services/labelDraftService'
-import { History, ZoomIn, FolderOpen, Users, ImageIcon } from 'lucide-react'
+import { History, ZoomIn, FolderOpen, Users, ImageIcon, RefreshCw } from 'lucide-react'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 
 // Categoria principal do produto (primeiro link com categoria expandida).
 function productCategoryName(p: Product): string {
@@ -107,11 +114,14 @@ export default function LabelGenerationPage() {
   // ---------- Fila de impressão ----------
   // Rascunho persistente (PocketBase), mas NÃO carrega sozinho ao abrir a página:
   // carregar é ação do botão 'Carregar rascunho' (duas pessoas na página ao
-  // mesmo tempo não se atrapalham). draftInfo mostra de quem é a lista salva.
+  // mesmo tempo não se atrapalham).
   const [queue, setQueue] = useState<PrintQueueItem[]>([])
-  const [draftInfo, setDraftInfo] = useState<DraftInfo | null>(null)
-  const [draftLoading, setDraftLoading] = useState(false) // carregando pelo botão
-  const [draftChecking, setDraftChecking] = useState(true) // buscando info p/ o botão
+  // v0.0.310: rascunhos POR OPERADOR — a seleção lista um rascunho por dono
+  // (nome, data/hora do último salvamento e nº de itens).
+  const [draftOwnersOpen, setDraftOwnersOpen] = useState(false)
+  const [draftOwners, setDraftOwners] = useState<DraftOwnerSummary[]>([])
+  const [draftOwnersLoading, setDraftOwnersLoading] = useState(false)
+  const [draftLoading, setDraftLoading] = useState(false) // carregando o escolhido
   const [templateId, setTemplateId] = useState<string>('A4349')
   // Pedido do usuário (item 7): os 3 checkboxes iniciam SEMPRE marcados —
   // o usuário desmarca se não quiser imprimir aquele dado.
@@ -342,21 +352,14 @@ export default function LabelGenerationPage() {
   )
 
   // ---------- Rascunho persistente (PocketBase, só por botão) ----------
-  // Ao abrir: NÃO carrega a fila. Busca só os metadados do rascunho (de quem é
-  // e quando foi salvo) para o botão 'Carregar rascunho' mostrar, além do
-  // histórico de impressões (kind='history', informativo).
+  // Ao abrir: NÃO carrega a fila. v0.0.310: o botão 'Carregar rascunho' abre a
+  // seleção com UM RASCUNHO POR OPERADOR (nome, data/hora e nº de itens) —
+  // buscada só quando a seleção abre, não na entrada da página. Além disso,
+  // carrega o histórico de impressões (kind='history', informativo).
   useEffect(() => {
     let cancelled = false
     ;(async () => {
-      try {
-        const info = await labelDraftService.getDraftInfo()
-        if (!cancelled) setDraftInfo(info)
-      } catch (err) {
-        console.error('Erro ao buscar informações do rascunho de etiquetas:', err)
-        if (!cancelled) setDraftInfo(null)
-      } finally {
-        if (!cancelled) setDraftChecking(false)
-      }
+      setDraftChecking(false)
       try {
         const hist = await labelDraftService.listHistory()
         if (!cancelled) setHistoryEntries(hist)
@@ -371,40 +374,48 @@ export default function LabelGenerationPage() {
     }
   }, [])
 
-  /**
-   * Botão 'Carregar rascunho': substitui a fila atual pela lista salva no
-   * PocketBase (rascunho global — qualquer usuário pode assumi-lo). A partir
-   * daí, cada alteração (incluir/remover/quantidade) grava com owner = usuário
-   * logado: itens NOVOS viram registros NOVOS dele; o rascunho do operador
-   * original permanece intacto.
-   */
-  const handleLoadDraft = useCallback(async () => {
-    setDraftLoading(true)
+  /** Abre a seleção de rascunhos, listando um por operador. */
+  const openDraftOwners = useCallback(async () => {
+    setDraftOwnersOpen(true)
+    setDraftOwnersLoading(true)
     try {
-      const items = await labelDraftService.listDraft()
-      if (items.length === 0) {
-        setQueue([])
-        setDraftInfo(null)
-        toast({ title: 'Nenhum rascunho salvo no momento.' })
-        return
-      }
-      setQueue(items.map(fromDraft))
-      // Assumiu o rascunho: busca de novo os metadados (owner/updated mudaram
-      // com as gravações dele daqui em diante).
-      labelDraftService
-        .getDraftInfo()
-        .then((info) => setDraftInfo(info))
-        .catch(() => undefined)
-      toast({
-        title: `Rascunho carregado (${items.length} item(ns))${draftInfo ? ` — salvo por ${draftInfo.ownerName}` : ''}.`,
-      })
+      const owners = await labelDraftService.draftOwners()
+      setDraftOwners(owners)
     } catch (err) {
-      console.error('Erro ao carregar rascunho de etiquetas:', err)
-      toast({ title: 'Não foi possível carregar o rascunho salvo de etiquetas.' })
+      console.error('Erro ao listar rascunhos de etiquetas:', err)
+      setDraftOwners([])
+      toast({ title: 'Não foi possível listar os rascunhos salvos.' })
     } finally {
-      setDraftLoading(false)
+      setDraftOwnersLoading(false)
     }
-  }, [fromDraft, draftInfo])
+  }, [])
+
+  /**
+   * Carrega o rascunho do operador ESCOLHIDO na seleção: substitui a fila
+   * atual pela lista salva dele. Assumir o rascunho de outro NÃO apaga o
+   * original: a partir daí, cada alteração (incluir/remover/quantidade) grava
+   * com owner = usuário logado — itens NOVOS viram registros NOVOS dele e
+   * edições em itens de outro viram CÓPIA (403 → cópia própria no serviço).
+   */
+  const handleLoadDraft = useCallback(
+    async (owner: DraftOwnerSummary) => {
+      setDraftLoading(true)
+      try {
+        const items = await labelDraftService.listDraftByOwner(owner.ownerId)
+        setQueue(items.map(fromDraft))
+        setDraftOwnersOpen(false)
+        toast({
+          title: `Rascunho de ${owner.ownerName} carregado (${items.length} item(ns)). Agora as alterações ficam salvas no SEU rascunho.`,
+        })
+      } catch (err) {
+        console.error('Erro ao carregar rascunho de etiquetas:', err)
+        toast({ title: 'Não foi possível carregar o rascunho escolhido.' })
+      } finally {
+        setDraftLoading(false)
+      }
+    },
+    [fromDraft],
+  )
 
   // Produto vai ao TOPO da fila, com a quantidade = estoque atual.
   // Produto JÁ presente na fila: ignora (não duplica).
@@ -505,6 +516,75 @@ export default function LabelGenerationPage() {
       toast({ title: 'Fila limpa na tela, mas falhou ao limpar o rascunho salvo.' })
     })
   }, [])
+
+  // ---------- Histórico: modal de detalhe e 'Recarregar' ----------
+  const [historyDetail, setHistoryDetail] = useState<LabelHistoryPayload | null>(null)
+  const [reloadingHistory, setReloadingHistory] = useState<string | null>(null)
+
+  /** Fotos de um item do histórico — resolvem o produto só quando existem. */
+  const historyItemPhotoUrls = useCallback(
+    async (hItem: LabelHistoryPayload['items'][number]): Promise<string[]> => {
+      try {
+        const product = await labelDraftService.resolveHistoryProduct(hItem)
+        return product ? productPhotoUrls(product) : []
+      } catch {
+        return []
+      }
+    },
+    [productPhotoUrls],
+  )
+
+  /**
+   * 'Recarregar' uma impressão do histórico: devolve os produtos à fila atual
+   * FUNDINDO pelo produto (sem duplicar linha — mesmo comportamento de
+   * adicionar pela busca) e persistindo cada novo item no rascunho.
+   */
+  const handleReloadHistory = useCallback(
+    async (entryId: string, payload: LabelHistoryPayload) => {
+      setReloadingHistory(entryId)
+      try {
+        const fresh: Product[] = []
+        for (const hItem of payload.items) {
+          // Já na fila → pula (fusão pelo produto, sem duplicar linha).
+          const product = await labelDraftService.resolveHistoryProduct(hItem)
+          if (product && !queuedProductIds.has(product.id)) fresh.push(product)
+        }
+        if (fresh.length === 0) {
+          toast({
+            title:
+              payload.items.length > 0
+                ? 'Nada a recarregar: todos os produtos já estão na fila ou não foram encontrados.'
+                : 'Esta impressão não tem produtos recarregáveis.',
+          })
+          return
+        }
+        // Mesmo fluxo do lote: local no topo, grava no rascunho e troca o id.
+        const localItems = fresh.map((p) => toQueueItem(p))
+        setQueue((prev) => [...localItems, ...prev])
+        for (let idx = 0; idx < fresh.length; idx++) {
+          const p = fresh[idx]
+          const localItem = localItems[idx]
+          labelDraftService
+            .addDraftItem(p.id, p, localItem.quantity, nextSeq())
+            .then((draftId) => {
+              setQueue((cur) => cur.map((i) => (i.id === localItem.id ? { ...i, id: draftId } : i)))
+            })
+            .catch((err) => {
+              console.error('Erro ao salvar item recarregado no rascunho:', err)
+            })
+        }
+        toast({
+          title: `${fresh.length} produto(s) devolvido(s) à fila de impressão (de ${payload.items.length} da impressão).`,
+        })
+      } catch (err) {
+        console.error('Erro ao recarregar impressão do histórico:', err)
+        toast({ title: 'Não foi possível recarregar os produtos desta impressão.' })
+      } finally {
+        setReloadingHistory(null)
+      }
+    },
+    [queuedProductIds, toQueueItem],
+  )
 
   // Histórico de impressões: chamado pelo LabelPrintModal no clique de
   // 'Imprimir Agora' (a folha de calibração não registra). Recarrega a lista.
@@ -703,29 +783,21 @@ export default function LabelGenerationPage() {
 
         <div className="flex flex-col items-start md:items-end gap-1.5">
           <div className="flex flex-wrap items-center gap-2">
-            {/* v0.0.308: rascunho NÃO carrega sozinho — só pelo botão. Mostra de
-                quem é a lista (nome + data da última gravação) para a pessoa
-                saber antes de carregar. */}
-            <div className="flex flex-col items-start md:items-end">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={handleLoadDraft}
-                disabled={draftLoading || draftChecking}
-                className="border-[#7A5C2E] text-[#7A5C2E] bg-[#FDFBF7] hover:bg-[#F3EAD8] font-semibold"
-                aria-label="Carregar o rascunho salvo da fila de etiquetas"
-              >
-                <FolderOpen className="h-4 w-4 mr-1.5" />
-                {draftLoading ? 'Carregando…' : 'Carregar rascunho'}
-              </Button>
-              {draftInfo && (
-                <span className="text-[11px] text-[#6B655E] mt-0.5 flex items-center gap-1">
-                  <Users className="h-3 w-3 shrink-0" />
-                  Rascunho salvo por {draftInfo.ownerName}
-                  {draftInfo.updatedAt && ` em ${formatDateTime(draftInfo.updatedAt)}`}
-                </span>
-              )}
-            </div>
+            {/* v0.0.310: rascunho NÃO carrega sozinho — o botão abre a seleção
+                com UM RASCUNHO POR OPERADOR (nome, data/hora do último
+                salvamento e nº de itens). Clicar num deles carrega a fila
+                daquele rascunho; assumir o de outro não apaga o original. */}
+            <Button
+              type="button"
+              variant="outline"
+              onClick={openDraftOwners}
+              disabled={draftLoading}
+              className="border-[#7A5C2E] text-[#7A5C2E] bg-[#FDFBF7] hover:bg-[#F3EAD8] font-semibold"
+              aria-label="Carregar um rascunho salvo da fila de etiquetas"
+            >
+              <FolderOpen className="h-4 w-4 mr-1.5" />
+              {draftLoading ? 'Carregando…' : 'Carregar rascunho'}
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -1250,12 +1322,13 @@ export default function LabelGenerationPage() {
                   <th className="py-2.5 px-4 font-semibold">Data/hora</th>
                   <th className="py-2.5 px-4 font-semibold">Itens impressos</th>
                   <th className="py-2.5 px-4 font-semibold text-center">Etiquetas</th>
+                  <th className="py-2.5 px-4 font-semibold text-right">Ações</th>
                 </tr>
               </thead>
               <tbody>
                 {historyEntries.length === 0 ? (
                   <tr>
-                    <td colSpan={3} className="py-8 text-center text-[#6B655E]">
+                    <td colSpan={4} className="py-8 text-center text-[#6B655E]">
                       {historyLoading
                         ? 'Carregando histórico…'
                         : 'Nenhuma impressão registrada ainda.'}
@@ -1273,12 +1346,36 @@ export default function LabelGenerationPage() {
                           {formatDateTime(payload.printedAt)}
                         </td>
                         <td className="py-2 px-4 text-[#2D2A26]">
-                          {payload.items
-                            .map((it) => `${it.code}${it.quantity > 1 ? ` ×${it.quantity}` : ''}`)
-                            .join(', ')}
+                          {/* Clique na impressão abre o modal com os produtos */}
+                          <button
+                            type="button"
+                            onClick={() => setHistoryDetail(payload)}
+                            className="text-left underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-[#7A5C2E]"
+                            aria-label={`Ver produtos da impressão de ${formatDateTime(payload.printedAt)}`}
+                          >
+                            {payload.items
+                              .map((it) => `${it.code}${it.quantity > 1 ? ` ×${it.quantity}` : ''}`)
+                              .join(', ')}
+                          </button>
                         </td>
                         <td className="py-2 px-4 text-center font-mono text-xs font-semibold text-[#2D2A26]">
                           {totalQty}
+                        </td>
+                        <td className="py-2 px-4 text-right">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleReloadHistory(id, payload)}
+                            disabled={reloadingHistory !== null}
+                            className="h-8 border-[#7A5C2E] text-[#7A5C2E] hover:bg-[#F3EAD8]"
+                            aria-label={`Recarregar os produtos da impressão de ${formatDateTime(payload.printedAt)} na fila`}
+                          >
+                            <RefreshCw
+                              className={`h-3.5 w-3.5 mr-1 ${reloadingHistory === id ? 'animate-spin' : ''}`}
+                            />
+                            Recarregar
+                          </Button>
                         </td>
                       </tr>
                     )
@@ -1329,6 +1426,113 @@ export default function LabelGenerationPage() {
         calibrationSheet
       />
 
+      {/* v0.0.310: seleção de rascunho — UM POR OPERADOR (dono, data/hora e nº de itens) */}
+      <Dialog open={draftOwnersOpen} onOpenChange={setDraftOwnersOpen}>
+        <DialogContent className="sm:max-w-lg bg-white">
+          <DialogHeader>
+            <DialogTitle>Carregar rascunho</DialogTitle>
+            <DialogDescription>
+              Rascunhos salvos por operador. Assumir o de outro NÃO apaga o dele — as suas
+              alterações passam a ficar salvas no SEU rascunho.
+            </DialogDescription>
+          </DialogHeader>
+          {draftOwnersLoading ? (
+            <p className="py-6 text-center text-sm text-[#6B655E]">Buscando rascunhos…</p>
+          ) : draftOwners.length === 0 ? (
+            <p className="py-6 text-center text-sm text-[#6B655E]">
+              Nenhum rascunho salvo no momento.
+            </p>
+          ) : (
+            <ul className="max-h-80 overflow-y-auto divide-y divide-[#F3EAD8]">
+              {draftOwners.map((o) => (
+                <li key={o.ownerId}>
+                  <button
+                    type="button"
+                    onClick={() => handleLoadDraft(o)}
+                    disabled={draftLoading}
+                    className="w-full text-left px-3 py-2.5 hover:bg-[#F3EAD8] focus-visible:outline-2 focus-visible:outline-[#7A5C2E] transition-colors disabled:opacity-50"
+                  >
+                    <span className="font-semibold text-sm text-[#2D2A26]">{o.ownerName}</span>
+                    <span className="block text-xs text-[#6B655E] mt-0.5">
+                      {o.updatedAt ? formatDateTime(o.updatedAt) : 'sem data'} — {o.itemCount}{' '}
+                      {o.itemCount === 1 ? 'item' : 'itens'}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* v0.0.310: modal de detalhe da impressão do histórico (fecha com X ou clique fora) */}
+      <Dialog open={!!historyDetail} onOpenChange={(open) => !open && setHistoryDetail(null)}>
+        <DialogContent className="sm:max-w-2xl bg-white">
+          <DialogHeader>
+            <DialogTitle>
+              Impressão de {historyDetail ? formatDateTime(historyDetail.printedAt) : ''}
+            </DialogTitle>
+            <DialogDescription>
+              Produtos desta impressão. Clique na foto para ampliar; 'Recarregar' devolve os
+              produtos à fila atual.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[60dvh] overflow-y-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-[#E5DFD5] text-left text-xs uppercase tracking-wide text-[#6B655E]">
+                  <th className="py-2 px-3 font-semibold w-16">Foto</th>
+                  <th className="py-2 px-3 font-semibold">Código</th>
+                  <th className="py-2 px-3 font-semibold">Nome</th>
+                  <th className="py-2 px-3 font-semibold text-center">Qtd</th>
+                  <th className="py-2 px-3 font-semibold text-right">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(() => {
+                  const totalQty = historyDetail
+                    ? historyDetail.items.reduce(
+                        (acc, it) => acc + Math.max(1, Math.floor(Number(it.quantity) || 1)),
+                        0,
+                      )
+                    : 0
+                  return historyDetail?.items.map((it, idx) => (
+                    <tr key={`${it.code}-${idx}`} className="border-b border-[#F3EAD8]">
+                      <td className="py-2 px-3">
+                        <HistoryItemPhoto
+                          item={it}
+                          onPhotos={historyItemPhotoUrls}
+                          onZoom={openPhotoLightbox}
+                        />
+                      </td>
+                      <td className="py-2 px-3 font-mono text-xs text-[#7A5C2E]">{it.code}</td>
+                      <td className="py-2 px-3 text-[#2D2A26]">
+                        {it.fullName || it.description || '—'}
+                      </td>
+                      <td className="py-2 px-3 text-center font-mono text-xs">{it.quantity}</td>
+                      <td className="py-2 px-3 text-right font-mono text-xs font-semibold text-[#2D2A26]">
+                        {idx === 0 ? totalQty : ''}
+                      </td>
+                    </tr>
+                  ))
+                })()}
+              </tbody>
+            </table>
+          </div>
+          <p className="text-xs text-[#6B655E]">
+            Total de etiquetas desta impressão:{' '}
+            <span className="font-semibold">
+              {historyDetail
+                ? historyDetail.items.reduce(
+                    (acc, it) => acc + Math.max(1, Math.floor(Number(it.quantity) || 1)),
+                    0,
+                  )
+                : 0}
+            </span>
+          </p>
+        </DialogContent>
+      </Dialog>
+
       {/* v0.0.308: ampliação das fotos (busca e fila) */}
       {lightbox && (
         <ImageLightbox
@@ -1340,5 +1544,63 @@ export default function LabelGenerationPage() {
         />
       )}
     </div>
+  )
+}
+
+/**
+ * Foto de um item do modal de detalhe da impressão: resolve as URLs do produto
+ * do histórico (só quando o produto ainda existe) e amplia no mesmo lightbox
+ * da página. Sem foto: placeholder mudo.
+ */
+function HistoryItemPhoto({
+  item,
+  onPhotos,
+  onZoom,
+}: {
+  item: LabelHistoryPayload['items'][number]
+  onPhotos: (item: LabelHistoryPayload['items'][number]) => Promise<string[]>
+  onZoom: (photos: string[], index: number, title?: string) => void
+}) {
+  const [urls, setUrls] = useState<string[] | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    onPhotos(item).then((u) => {
+      if (!cancelled) setUrls(u)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [item, onPhotos])
+
+  if (!urls || urls.length === 0) {
+    return (
+      <div
+        className="h-10 w-10 rounded bg-[#F3EAD8] border border-[#E5DFD5] flex items-center justify-center text-[#B8A88A]"
+        aria-hidden="true"
+      >
+        <ImageIcon className="h-4 w-4" />
+      </div>
+    )
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => onZoom(urls, 0, item.fullName || item.description || item.code)}
+      className="relative group rounded overflow-hidden border border-[#E5DFD5] focus-visible:outline-2 focus-visible:outline-[#7A5C2E]"
+      aria-label={`Ampliar foto de ${item.fullName || item.description || item.code}`}
+    >
+      <img
+        src={urls[0]}
+        alt=""
+        width={40}
+        height={40}
+        loading="lazy"
+        className="h-10 w-10 object-cover"
+      />
+      <span className="absolute inset-0 bg-black/0 group-hover:bg-black/25 transition-colors flex items-center justify-center">
+        <ZoomIn className="h-3.5 w-3.5 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+      </span>
+    </button>
   )
 }

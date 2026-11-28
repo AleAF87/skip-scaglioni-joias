@@ -1,4 +1,7 @@
 import pb from '@/lib/pocketbase/client'
+import { productService } from '@/services/productService'
+import { normalizeCodeForComparison } from '@/lib/barcodeBatchMatcher'
+import type { Product } from '@/types'
 
 /**
  * Rascunho da geração de etiquetas + histórico de impressões — persistência no
@@ -11,13 +14,20 @@ import pb from '@/lib/pocketbase/client'
  *                    templateId, printedAt }). Máx. 10 registros; não grava quando
  *                    a lista de produtos+quantidades é idêntica à última impressão.
  *
- * v0.0.308 — rascunho compartilhado entre usuários:
+ * v0.0.308 — rascunho carregado SÓ por botão:
  *  - A lista NÃO carrega sozinha ao abrir a página (evita conflito quando duas
  *    pessoas usam a página ao mesmo tempo). Carregar é uma ação do botão
  *    'Carregar rascunho', que mostra de quem é (nome + data da última gravação).
- *  - O rascunho é GLOBAL: qualquer usuário pode assumi-lo. A partir daí, os
- *    itens que ele incluir/alterar vão com owner = ID DELE — o rascunho do
- *    operador original continua intacto (leitura liberada, escrita só do dono).
+ *  - Qualquer usuário pode assumir o rascunho: a partir daí, os itens que ele
+ *    incluir/alterar vão com owner = ID DELE — o rascunho do operador original
+ *    continua intacto (leitura liberada, escrita só do dono).
+ *
+ * v0.0.310 — rascunhos POR OPERADOR:
+ *  - 'Carregar rascunho' abre uma SELEÇÃO listando cada operador com rascunho
+ *    (nome do dono, data/hora do último salvamento e nº de itens). Clicar
+ *    carrega aquele rascunho (listDraftByOwner). Assumir o de outro NÃO apaga
+ *    o dele: novas alterações gravam com owner = usuário logado.
+ *  - draftOwners lista os rascunhos existentes (um por dono).
  */
 
 export interface LabelDraftItem {
@@ -43,6 +53,14 @@ export interface LabelHistoryPayload {
 export interface DraftInfo {
   ownerName: string
   updatedAt: string | null
+}
+
+/** Um rascunho na seleção do botão 'Carregar rascunho' (um por operador). */
+export interface DraftOwnerSummary {
+  ownerId: string
+  ownerName: string
+  updatedAt: string | null
+  itemCount: number
 }
 
 interface LabelRecord {
@@ -88,22 +106,42 @@ function userDisplayName(user?: { name?: string; email?: string } | null): strin
 
 export const labelDraftService = {
   /**
-   * Metadados do rascunho mais recente (owner + updated) — para o botão
-   * 'Carregar rascunho' mostrar de quem é a lista antes de carregar.
-   * Registros do history (kind='history') são ignorados: só draft interessa.
+   * Lista os rascunhos existentes, UM POR OPERADOR (dono): nome, data/hora do
+   * último salvamento e nº de itens — para a seleção do botão 'Carregar
+   * rascunho'. Leitura liberada a todos autenticados (regra da coleção).
    */
-  async getDraftInfo(): Promise<DraftInfo | null> {
-    const records = await pb.collection(COLLECTION).getList<LabelRecord>(1, 1, {
+  async draftOwners(): Promise<DraftOwnerSummary[]> {
+    // Sem `fields`: no PocketBase o filtro de campos descarta o expand.owner
+    // (mesma causa do bug corrigido na v0.0.308 em getDraftInfo).
+    const records = await pb.collection(COLLECTION).getFullList<LabelRecord>({
       filter: `kind = 'draft'`,
       sort: '-updated,id',
       expand: 'owner',
     })
-    const rec = records.items[0]
-    if (!rec) return null
-    return {
-      ownerName: userDisplayName(rec.expand?.owner),
-      updatedAt: rec.updated || rec.created || null,
+    const byOwner = new Map<string, { name: string; updatedAt: string; count: number }>()
+    for (const rec of records) {
+      const key = rec.owner || 'sem-dono'
+      const stamp = rec.updated || rec.created || ''
+      const cur = byOwner.get(key)
+      if (!cur) {
+        byOwner.set(key, {
+          name: userDisplayName(rec.expand?.owner),
+          updatedAt: stamp,
+          count: 1,
+        })
+      } else {
+        if (stamp > cur.updatedAt) cur.updatedAt = stamp
+        cur.count += 1
+      }
     }
+    return [...byOwner.entries()]
+      .map(([ownerId, v]) => ({
+        ownerId,
+        ownerName: v.name,
+        updatedAt: v.updatedAt || null,
+        itemCount: v.count,
+      }))
+      .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
   },
 
   /**
@@ -120,6 +158,52 @@ export const labelDraftService = {
     // Dedupe por produto: quando outro usuário assumiu e editou a quantidade,
     // existe o registro ORIGINAL (do primeiro operador) e a CÓPIA (dono atual).
     // Mantém só a cópia mais recente — a fila nunca duplica o mesmo produto.
+    const kept = new Map<string, LabelRecord>()
+    for (const rec of records) {
+      const key = rec.product_id || rec.id
+      const cur = kept.get(key)
+      if (!cur || (rec.updated || rec.created || '') > (cur.updated || cur.created || '')) {
+        kept.set(key, rec)
+      }
+    }
+    const ordered = [...kept.values()].sort((a, b) => {
+      const sa = Number(a.added_seq) || 0
+      const sb = Number(b.added_seq) || 0
+      if (sa !== sb) return sa - sb
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+    })
+    const items: LabelDraftItem[] = []
+    for (const rec of ordered) {
+      const payload = parsePayload(rec.payload_json)
+      if (!payload) continue
+      items.push({
+        id: rec.id,
+        product_json: payload,
+        quantity: Math.max(1, Math.floor(Number(rec.quantity) || 1)),
+        added_seq: Number(rec.added_seq) || 0,
+        ownerName: userDisplayName(rec.expand?.owner),
+        ownedByOther: Boolean(me) && rec.owner !== me,
+      })
+    }
+    return items
+  },
+
+  /**
+   * Carrega o rascunho de UM operador específico (dono) — usado pela seleção
+   * do botão 'Carregar rascunho' (um rascunho por operador). Assumir o
+   * rascunho de outro NÃO apaga o dele: a partir daí as alterações do usuário
+   * atual gravam com owner = ID DELE (itens novos/cópias).
+   */
+  async listDraftByOwner(ownerId: string): Promise<LabelDraftItem[]> {
+    if (!ownerId) return []
+    const records = await pb.collection(COLLECTION).getFullList<LabelRecord>({
+      filter: `kind = 'draft' && owner = '${ownerId}'`,
+      sort: 'added_seq,id',
+      expand: 'owner',
+    })
+    const me = pb.authStore.record?.id || ''
+    // Mesmo dedupe por produto do listDraft: uma cópia (dono atual) nunca
+    // duplica o registro ORIGINAL do produto no mesmo rascunho.
     const kept = new Map<string, LabelRecord>()
     for (const rec of records) {
       const key = rec.product_id || rec.id
@@ -289,5 +373,53 @@ export const labelDraftService = {
       if (out.length >= 10) break
     }
     return out
+  },
+
+  /**
+   * Resolve UM item do histórico de volta ao produto da fila (para o botão
+   * 'Recarregar'): tenta pelo product_id do rascunho original e, na falta,
+   * pelos códigos registrados na impressão (mesma tolerância da busca:
+   * zeros à esquerda, maiúsculas/minúsculas e espaços). Devolve null quando
+   * o produto não é mais encontrado (excluído, código trocado).
+   */
+  async resolveHistoryProduct(item: { code: string }): Promise<Product | null> {
+    const code = (item.code || '').trim()
+    if (!code || code === '(em branco)' || code === '(sem código)') return null
+    const norm = normalizeCodeForComparison(code)
+    if (!norm) return null
+    const strip = (v: string) => v.replace(/\s+/g, ' ').trim().toLowerCase()
+    const digits = norm.replace(/\D/g, '')
+
+    const candidates = [code, norm]
+    if (digits && digits !== norm) candidates.push(digits, String(parseInt(digits, 10)))
+    const seen = new Set<string>()
+    for (const raw of candidates) {
+      const v = strip(raw)
+      if (!v || seen.has(v)) continue
+      seen.add(v)
+      try {
+        const res = await productService.getProducts({ search: v, perPage: 1, sort: '-created' })
+        const hit = res.items.find((p) => {
+          const hay = [
+            p.code,
+            p.codigo_barras,
+            p.codigo_barras_tecson,
+            p.sku_novo,
+            p.sku_scaglioni,
+            p.sku_interno,
+            p.codigo_produto_tecson,
+            p.nome_produto,
+            p.description,
+          ]
+            .filter(Boolean)
+            .map(strip)
+          return hay.some((h) => h === v)
+        })
+        if (hit) return hit
+      } catch (err) {
+        console.error('Erro ao resolver item do histórico de etiquetas:', err)
+      }
+    }
+    return null
   },
 }
