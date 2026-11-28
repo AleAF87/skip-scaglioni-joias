@@ -27,6 +27,38 @@ const DEFAULT_TERM_TEXT = `Eu, portador(a) dos dados pessoais identificados nest
 
 Declaro estar ciente de que os produtos permanecem em meu poder sob minha guarda e exclusiva responsabilidade enquanto estiverem consignados, comprometendo-me a: (i) revendê-los e prestar contas das vendas realizadas; (ii) devolvê-los à empresa, no mesmo estado em que os recebi, imediatamente quando solicitado; e (iii) acertar financeiramente com a empresa os produtos vendidos e/ou não devolvidos, nos prazos combinados.`
 
+/** Fontes de foto resolvidas em lote para os itens da entrega (mapas por id). */
+interface PhotoSource {
+  id: string
+  photos?: string[]
+  image_url?: string
+}
+
+interface PhotoMaps {
+  products: Map<string, PhotoSource>
+  variations: Map<string, PhotoSource>
+}
+
+const EMPTY_PHOTO_MAPS: PhotoMaps = { products: new Map(), variations: new Map() }
+
+const SAFE_ID_RE = /^[A-Za-z0-9_-]+$/
+
+/** Busca em lote registros de uma coleção pelos ids (um único getFullList com filtro OR). */
+async function fetchPhotoSourcesByIds(
+  collection: 'products' | 'product_variations',
+  ids: string[],
+): Promise<Map<string, PhotoSource>> {
+  const result = new Map<string, PhotoSource>()
+  const safeIds = ids.filter((id) => SAFE_ID_RE.test(id))
+  if (safeIds.length === 0) return result
+  const filter = safeIds.map((id) => `id="${id}"`).join(' || ')
+  const records = await pb.collection(collection).getFullList<PhotoSource>({ filter })
+  for (const r of records) {
+    if (r?.id) result.set(r.id, r)
+  }
+  return result
+}
+
 function useEscapeToClose(isOpen: boolean, onClose: () => void, skip: boolean) {
   useEffect(() => {
     if (!isOpen || skip) return
@@ -50,8 +82,45 @@ export const DeliveryConsignmentTermModal: React.FC<DeliveryConsignmentTermModal
   const [savedOnce, setSavedOnce] = useState(false)
   const [printing, setPrinting] = useState(false)
   const skipCloseOnPrintRef = useRef(false)
+  const photoCacheRef = useRef(new Map<string, PhotoMaps>())
+  const [photoMaps, setPhotoMaps] = useState<PhotoMaps>(EMPTY_PHOTO_MAPS)
 
   useEscapeToClose(isOpen, onClose, printing)
+
+  // Resolve as fotos em segundo plano (não bloqueia a abertura). Cache por delivery.id.
+  useEffect(() => {
+    if (!isOpen || !delivery) return
+    const deliveryId = delivery.id
+    const cached = photoCacheRef.current.get(deliveryId)
+    if (cached) {
+      setPhotoMaps(cached)
+      return
+    }
+    setPhotoMaps(EMPTY_PHOTO_MAPS)
+    let cancelled = false
+    const deliveryItems = delivery.items || []
+    const productIds = Array.from(
+      new Set(deliveryItems.map((it) => it?.product_id).filter((x): x is string => !!x)),
+    )
+    const variationIds = Array.from(
+      new Set(deliveryItems.map((it) => it?.variation_id).filter((x): x is string => !!x)),
+    )
+    Promise.all([
+      fetchPhotoSourcesByIds('products', productIds),
+      fetchPhotoSourcesByIds('product_variations', variationIds),
+    ])
+      .then(([products, variations]) => {
+        const maps: PhotoMaps = { products, variations }
+        photoCacheRef.current.set(deliveryId, maps)
+        if (!cancelled) setPhotoMaps(maps)
+      })
+      .catch(() => {
+        /* sem foto: o termo segue sendo gerado e impresso */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isOpen, delivery?.id, delivery?.items])
 
   useEffect(() => {
     if (!isOpen) return
@@ -155,16 +224,11 @@ export const DeliveryConsignmentTermModal: React.FC<DeliveryConsignmentTermModal
 
   const productPhoto = (productId?: string, variationId?: string): string => {
     if (variationId) {
-      const variations = (delivery as any).expand?.['product_variations(product)'] as
-        | Array<{ id: string; image_url?: string }>
-        | undefined
-      const v = variations?.find((x) => x?.id === variationId)
+      const v = photoMaps.variations.get(variationId)
       if (v?.image_url) return v.image_url
     }
-    const prod = (delivery as any).expand?.['products']?.find?.(
-      (p: { id?: string }) => p?.id === productId,
-    )
-    if (prod) {
+    if (productId) {
+      const prod = photoMaps.products.get(productId)
       const url = getProductDisplayPhoto(prod)
       if (url) return url
     }
@@ -326,6 +390,7 @@ export const DeliveryConsignmentTermModal: React.FC<DeliveryConsignmentTermModal
                 ) : (
                   items.map((item, index) => {
                     const photo = productPhoto(item?.product_id, item?.variation_id)
+                    // sem foto: célula discreta "Sem foto" (nunca bloqueia o termo)
                     return (
                       <tr
                         key={`${item?.product_id || 'item'}-${index}`}
