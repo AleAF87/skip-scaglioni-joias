@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Barcode,
+  Camera,
   CheckCircle2,
   ClipboardCheck,
   Loader2,
@@ -28,6 +29,7 @@ import {
 } from '@/services/deliveryBlocksService'
 import { deliveryDraftService, DraftBasketItem } from '@/services/deliveryDraftService'
 import { ConferenceModal } from '@/components/resellers/ConferenceModal'
+import { BarcodeScannerModal } from '@/components/pos/BarcodeScannerModal'
 import { resellerStockService } from '@/services/resellerStockService'
 import { productService } from '@/services/productService'
 import { formatCurrency, getFileUrl, getProductDisplayPhoto } from '@/lib/formatters'
@@ -98,6 +100,8 @@ export default function ResellerDeliveryPage() {
   const [scanInput, setScanInput] = useState('')
   const [scanAlert, setScanAlert] = useState<string | null>(null)
   const [isProcessingScan, setIsProcessingScan] = useState(false)
+  // Leitura por câmera (BarcodeScannerModal) — usa o mesmo processScan do leitor
+  const [cameraOpen, setCameraOpen] = useState(false)
   const [isSubmittingDelivery, setIsSubmittingDelivery] = useState(false)
   const [deliveryNotes, setDeliveryNotes] = useState('')
 
@@ -300,10 +304,11 @@ export default function ResellerDeliveryPage() {
   // ---------------------------------------------------------------------
   // Resolução do código lido (leitor físico ou digitação)
   // ---------------------------------------------------------------------
+  // Retorna true somente quando o produto entrou na maleta.
   const processScan = useCallback(
-    async (rawCode: string) => {
+    async (rawCode: string): Promise<boolean> => {
       const code = (rawCode || '').trim()
-      if (!code) return
+      if (!code) return false
       setScanInput('')
       setIsProcessingScan(true)
       setScanAlert(null)
@@ -319,7 +324,7 @@ export default function ResellerDeliveryPage() {
                 `Código possui variações (${resolved.variations.map((v) => v.variacao).join(', ')}). Leia o código completo da variação.`,
             )
             void playScanFeedback(audioModeRef.current, 'failed', code)
-            return
+            return false
           }
         } catch {
           /* fallback abaixo */
@@ -334,7 +339,7 @@ export default function ResellerDeliveryPage() {
         if (!found) {
           setScanAlert(`Código "${code}" não encontrado no cadastro de produtos.`)
           void playScanFeedback(audioModeRef.current, 'notFound', code)
-          return
+          return false
         }
         // Código-base de produto com variações não movimenta estoque: exige a variação
         if (
@@ -345,10 +350,11 @@ export default function ResellerDeliveryPage() {
             `O código "${found.code}" possui variações. Leia o código completo da variação (ex.: "${found.code} Aro 16").`,
           )
           void playScanFeedback(audioModeRef.current, 'failed', code)
-          return
+          return false
         }
         const added = await addProductToBasket(found)
         void playScanFeedback(audioModeRef.current, added ? 'ok' : 'failed', code, found)
+        return added
       } finally {
         setIsProcessingScan(false)
       }
@@ -376,11 +382,22 @@ export default function ResellerDeliveryPage() {
     })
   }, [])
 
+  // Callback do BarcodeScannerModal: mesmo processScan do leitor/digitação.
+  // Fecha o modal somente quando o produto entrou na maleta; em erro, mantém aberto.
+  const handleCameraScan = useCallback(async (code: string): Promise<boolean> => {
+    const added = await processScanRef.current(code)
+    if (added) setCameraOpen(false)
+    return added
+  }, [])
+
   // ---------------------------------------------------------------------
   // Leitor global (fase capture): lê em qualquer lugar da página, sem foco.
   // Rajada de teclas <120ms = leitor; Enter encerra. Limpa o valor anterior.
   // ---------------------------------------------------------------------
   useEffect(() => {
+    // Com o modal da câmera aberto, o leitor global não captura teclas (evita leitura dupla)
+    if (cameraOpen) return
+
     let buffer = ''
     let lastKeyTime = 0
 
@@ -415,7 +432,7 @@ export default function ResellerDeliveryPage() {
 
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [enqueueScan])
+  }, [enqueueScan, cameraOpen])
 
   // ---------------------------------------------------------------------
   // Totais e confirmação da entrega
@@ -644,28 +661,41 @@ export default function ResellerDeliveryPage() {
               Basta disparar o leitor — não precisa clicar no campo
             </span>
           </div>
-          <div className="relative">
-            <Barcode className="absolute left-3 top-3 h-4 w-4 text-[#7A5C2E]" />
-            <Input
-              value={scanInput}
-              onChange={(e) => setScanInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  const code = scanInput.trim()
-                  if (code) {
-                    setScanInput('')
-                    void processScan(code)
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Barcode className="absolute left-3 top-3 h-4 w-4 text-[#7A5C2E]" />
+              <Input
+                value={scanInput}
+                onChange={(e) => setScanInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    const code = scanInput.trim()
+                    if (code) {
+                      setScanInput('')
+                      void processScan(code)
+                    }
                   }
-                }
-              }}
-              placeholder="Ou digite o código aqui e pressione Enter..."
-              className="pl-9 text-sm bg-white border-[#C6A664] focus-visible:ring-[#7A5C2E] font-mono h-10"
-              aria-label="Código de barras da peça"
-            />
-            {isProcessingScan && (
-              <Loader2 className="absolute right-3 top-3 h-4 w-4 text-[#7A5C2E] animate-spin" />
-            )}
+                }}
+                placeholder="Ou digite o código aqui e pressione Enter..."
+                className="pl-9 text-sm bg-white border-[#C6A664] focus-visible:ring-[#7A5C2E] font-mono h-10"
+                aria-label="Código de barras da peça"
+              />
+              {isProcessingScan && (
+                <Loader2 className="absolute right-3 top-3 h-4 w-4 text-[#7A5C2E] animate-spin" />
+              )}
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              className="h-10 w-10 shrink-0 border-[#C6A664] text-[#7A5C2E]"
+              onClick={() => setCameraOpen(true)}
+              aria-label="Ler código de barras com a câmera"
+              title="Ler com a câmera"
+            >
+              <Camera className="h-4 w-4" />
+            </Button>
           </div>
           {scanAlert && (
             <div className="p-2 rounded-lg bg-red-100 border border-red-300 text-red-900 text-xs font-semibold flex items-center gap-2">
@@ -968,6 +998,14 @@ export default function ResellerDeliveryPage() {
         initialIndex={lightboxIndex}
         title={lightboxTitle}
       />
+
+      {cameraOpen && (
+        <BarcodeScannerModal
+          onClose={() => setCameraOpen(false)}
+          onScan={handleCameraScan}
+          originTitle="Montagem da Maleta"
+        />
+      )}
 
       <ConferenceModal
         open={conferenceOpen}
