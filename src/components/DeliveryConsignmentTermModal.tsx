@@ -43,6 +43,53 @@ const EMPTY_PHOTO_MAPS: PhotoMaps = { products: new Map(), variations: new Map()
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]+$/
 
+/**
+ * Mecânica de impressão do termo (CSS de impressão apenas — o conteúdo do
+ * documento não é alterado). O modal é renderizado INLINE (não em portal no
+ * <body>), então:
+ *  1. O overlay fixed e o painel com max-h/overflow viram fluxo normal de
+ *     página: um elemento fixed é preso a uma única folha e o navegador corta
+ *     tudo que excede a primeira página (termo de 94 itens saía em branco ou
+ *     cortado). No fluxo normal o A4 pagina naturalmente em várias folhas.
+ *  2. Tudo que NÃO faz parte do documento do termo (a tela do app atrás do
+ *     modal, cabeçalho e botões do modal) é removido do layout impresso —
+ *     o modal está aninhado dentro da árvore do app, então a poda usa :has()
+ *     para preservar apenas os ancestrais do documento e o documento em si.
+ *     Se o navegador não suportar :has()/:not(complexo), a regra é ignorada
+ *     e nada quebra (comportamento degradado, igual ao de antes).
+ */
+const DELIVERY_TERM_PRINT_CSS = `
+@media print {
+  html, body {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+  /* Fora do documento do termo: fora do layout impresso (display:none, não
+     visibility, que deixaria espaço em branco nas folhas). */
+  body *:not(:has(#delivery-consignment-term-print-area)):not(:is(#delivery-consignment-term-print-area, #delivery-consignment-term-print-area *)) {
+    display: none !important;
+  }
+  /* Ancestrais do documento: saem de position fixed/sticky e de qualquer
+     altura/rolagem da tela para o A4 paginar naturalmente. Fundo claro. */
+  body :has(#delivery-consignment-term-print-area) {
+    position: static !important;
+    display: block !important;
+    overflow: visible !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    background: #ffffff !important;
+  }
+  #delivery-consignment-term-print-area {
+    position: static !important;
+    overflow: visible !important;
+    max-height: none !important;
+  }
+}
+`
+
 /** Busca em lote registros de uma coleção pelos ids (um único getFullList com filtro OR). */
 async function fetchPhotoSourcesByIds(
   collection: 'products' | 'product_variations',
@@ -237,12 +284,13 @@ export const DeliveryConsignmentTermModal: React.FC<DeliveryConsignmentTermModal
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-[#2D2A26]/60 backdrop-blur-xs overflow-y-auto print:p-0 print:bg-white print:fixed print:inset-0"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-[#2D2A26]/60 backdrop-blur-xs overflow-y-auto print:p-0 print:bg-white print:static print:inset-auto print:overflow-visible"
       role="dialog"
       aria-modal="true"
       aria-label="Termo de Recebimento de Maleta"
     >
-      <div className="relative w-full max-w-4xl bg-white rounded-2xl shadow-2xl border border-[#E5DFD5] overflow-hidden flex flex-col max-h-[92dvh] print:max-w-none print:max-h-none print:shadow-none print:border-none print:rounded-none print:m-0">
+      <style>{DELIVERY_TERM_PRINT_CSS}</style>
+      <div className="relative w-full max-w-4xl bg-white rounded-2xl shadow-2xl border border-[#E5DFD5] overflow-hidden flex flex-col max-h-[92dvh] print:max-w-none print:max-h-none print:shadow-none print:border-none print:rounded-none print:m-0 print:static print:overflow-visible">
         {/* Header bar (somente tela) */}
         <div className="px-5 py-4 border-b border-[#E5DFD5] flex items-center justify-between bg-[#FDFBF7] print:hidden">
           <div className="flex items-center gap-2 text-[#7A5C2E]">
