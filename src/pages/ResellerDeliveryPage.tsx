@@ -15,12 +15,13 @@ import {
   Trash2,
   PenTool,
   CheckCircle2,
+  Printer,
 } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
 import { resellerService } from '@/services/resellerService'
 import { productService } from '@/services/productService'
 import { resellerStockService } from '@/services/resellerStockService'
-import { Reseller, Product, ResellerStockItem, ResellerReturn } from '@/types'
+import { Reseller, Product, ResellerStockItem, ResellerReturn, ResellerDelivery } from '@/types'
 import { formatCurrency, getFileUrl, getProductDisplayPhoto } from '@/lib/formatters'
 import { getProductFullName } from '@/types/labelContent'
 import { isExactCodeMatch } from '@/lib/barcodeSearch'
@@ -30,6 +31,7 @@ import { Label } from '@/components/ui/label'
 import { Card, CardHeader, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { TouchSignaturePad } from '@/components/TouchSignaturePad'
+import { DeliveryConsignmentTermModal } from '@/components/DeliveryConsignmentTermModal'
 import { ImageLightbox } from '@/components/ImageLightbox'
 import { BarcodeScannerModal } from '@/components/pos/BarcodeScannerModal'
 import { toast } from 'sonner'
@@ -58,6 +60,10 @@ export default function ResellerDeliveryPage() {
   const [deliverySignature, setDeliverySignature] = useState<string | null>(null)
   const [showSignPadInForm, setShowSignPadInForm] = useState(false)
   const [isSubmittingDelivery, setIsSubmittingDelivery] = useState(false)
+  // Pós-salvamento: oferta do Termo de Recebimento (impressão opcional, nunca obrigatória)
+  const [termDelivery, setTermDelivery] = useState<ResellerDelivery | null>(null)
+  const [termModalOpen, setTermModalOpen] = useState(false)
+  const [loadingTermDelivery, setLoadingTermDelivery] = useState(false)
 
   // Barcode Scanner State - Modal de Entrega
   const [deliveryBarcodeScan, setDeliveryBarcodeScan] = useState('')
@@ -460,14 +466,55 @@ export default function ResellerDeliveryPage() {
         signer_name: currentReseller.name,
       })
       dirty.current = false
+      setDeliveryItems([])
+      setDeliveryNotes('')
+      setDeliverySignature(null)
+      setShowSignPadInForm(false)
       toast.success('Entrega ' + res.code + ' registrada com sucesso!')
-      navigate(backUrl, { replace: true })
+      // Pós-salvamento: oferece o Termo de Recebimento da entrega recém-criada.
+      // A impressão é OPCIONAL — a entrega já está salva; ambos os caminhos fecham o fluxo.
+      setLoadingTermDelivery(true)
+      try {
+        const created = await resellerStockService.getDeliveryById(res.delivery_id)
+        setTermDelivery(created)
+      } catch {
+        // Fallback: monta a entrega mínima a partir do que a API retornou.
+        // O modal resolve fotos e dados por product_id/variation_id sozinho.
+        setTermDelivery({
+          id: res.delivery_id,
+          code: res.code,
+          status: res.status,
+          items: deliveryItems.map((it) => ({
+            product_id: it.product.id,
+            variation_id: it.product.selected_variation_id,
+            variation_sku: it.product.selected_variation_sku,
+            code: it.product.codigo_barras || it.product.code,
+            description:
+              getProductFullName(it.product) ||
+              it.product.description ||
+              it.product.nome_produto ||
+              '',
+            quantity: it.quantity,
+            selling_price: it.selling_price,
+          })),
+          signer_name: currentReseller.name,
+          expand: { reseller: currentReseller },
+        } as unknown as ResellerDelivery)
+      } finally {
+        setLoadingTermDelivery(false)
+      }
+      setTermModalOpen(true)
     } catch (err: any) {
       toast.error(err.message || 'Falha ao registrar entrega.')
     } finally {
       saving.current = false
       setIsSubmittingDelivery(false)
     }
+  }
+
+  const handleBackToResellerAfterSave = () => {
+    setTermDelivery(null)
+    navigate(backUrl, { replace: true })
   }
   const totalDeliveryItemsCount = deliveryItems.reduce((acc, it) => acc + it.quantity, 0)
   const totalDeliveryValue = deliveryItems.reduce(
@@ -498,6 +545,42 @@ export default function ResellerDeliveryPage() {
         <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-900 text-sm">
           Pendência financeira: {formatCurrency(pendingBalance)}. Confirmação necessária antes de
           registrar.
+        </div>
+      )}
+      {/* Pós-salvamento: entrega já registrada; impressão do termo é OPCIONAL.
+          Ambos os caminhos encerram o fluxo normalmente voltando à ficha da revendedora. */}
+      {termDelivery && (
+        <div
+          className="rounded-xl border border-emerald-300 bg-emerald-50 p-4 flex flex-col sm:flex-row sm:items-center gap-3"
+          role="status"
+        >
+          <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-bold text-emerald-900">
+              Entrega {termDelivery.code} registrada com sucesso!
+            </p>
+            <p className="text-xs text-emerald-800 mt-0.5">
+              Deseja imprimir o Termo de Recebimento desta maleta? Você também pode voltar sem
+              imprimir — a entrega já está salva.
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2 shrink-0">
+            <Button
+              onClick={() => setTermModalOpen(true)}
+              className="bg-[#7A5C2E] hover:bg-[#634923] text-white text-xs h-9 flex items-center justify-center gap-1.5"
+            >
+              <Printer className="h-4 w-4" />
+              Imprimir Termo de Recebimento
+            </Button>
+            <Button
+              variant="outline"
+              onClick={handleBackToResellerAfterSave}
+              className="border-emerald-600 text-emerald-800 hover:bg-emerald-100 text-xs h-9"
+            >
+              <ArrowLeft className="h-4 w-4 mr-1" />
+              Voltar para Revendedora
+            </Button>
+          </div>
         </div>
       )}
       <fieldset disabled={isSubmittingDelivery} className="min-w-0">
@@ -893,6 +976,12 @@ export default function ResellerDeliveryPage() {
         photos={lightboxPhotos}
         initialIndex={lightboxIndex}
         title={lightboxTitle}
+      />
+      {/* MODAL: TERMO DE RECEBIMENTO pós-salvamento — oferta opcional, entrega já registrada */}
+      <DeliveryConsignmentTermModal
+        delivery={termDelivery}
+        isOpen={termDelivery !== null && termModalOpen}
+        onClose={handleBackToResellerAfterSave}
       />
     </div>
   )
