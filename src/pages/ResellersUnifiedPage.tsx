@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
+import React, { useState, useEffect, useMemo } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Users2,
@@ -23,23 +23,17 @@ import {
 } from '@/components/ui/dialog'
 import { useAuth } from '@/contexts/AuthContext'
 import { resellerService } from '@/services/resellerService'
-import { productService } from '@/services/productService'
 import { resellerStockService } from '@/services/resellerStockService'
-import { companySettingsService } from '@/services/companySettingsService'
 import {
   Reseller,
   Product,
   ResellerDelivery,
   ResellerStockItem,
   ResellerReturn,
-  ResellerIssue,
-  ConsignmentList,
-  AppSettings,
   ResellerSale,
 } from '@/types'
 import {
   formatCurrency,
-  formatDate,
   formatDateTime,
   getFileUrl,
   getProductDisplayPhoto,
@@ -49,20 +43,13 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Card, CardHeader, CardTitle, CardContent, CardDescription } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
-import { TouchSignaturePad } from '@/components/TouchSignaturePad'
-import { DeliveryReceiptModal } from '@/components/DeliveryReceiptModal'
-import { SettlementReceiptModal } from '@/components/SettlementReceiptModal'
-import { ConsignmentContractModal } from '@/components/ConsignmentContractModal'
 import { DeliveryConsignmentTermModal } from '@/components/DeliveryConsignmentTermModal'
 import { ImageLightbox } from '@/components/ImageLightbox'
 import { ResellerFinancialContent } from '@/pages/ResellerFinancial'
 import { ResellerReturnsIssuesContent } from '@/pages/ResellerReturnsAndIssues'
-import { BarcodeScannerModal } from '@/components/pos/BarcodeScannerModal'
 import { ResellerDirectCreateModal } from '@/components/resellers/ResellerDirectCreateModal'
 import pb from '@/lib/pocketbase/client'
-import { getBackendErrorMessage } from '@/lib/backendErrors'
 import { getDeliveryDisplayStatus } from '@/lib/deliveryStatus'
-import { compressSignatureDataUrl } from '@/lib/signatureCompression'
 import { toast } from 'sonner'
 
 export default function ResellersUnifiedPage() {
@@ -100,12 +87,6 @@ export default function ResellersUnifiedPage() {
   const [resellerSales, setResellerSales] = useState<ResellerSale[]>([])
   const [contextLoadError, setContextLoadError] = useState<string | null>(null)
 
-  // Receipt Modal & Touch Sign
-  const [selectedReceiptDelivery, setSelectedReceiptDelivery] = useState<ResellerDelivery | null>(
-    null,
-  )
-  const [isReceiptOpen, setIsReceiptOpen] = useState(false)
-  const [signingDelivery, setSigningDelivery] = useState<ResellerDelivery | null>(null)
   // Termo de Recebimento de Maleta (romaneio): entrega selecionada para o modal de termo
   const [termDelivery, setTermDelivery] = useState<ResellerDelivery | null>(null)
 
@@ -114,19 +95,6 @@ export default function ResellersUnifiedPage() {
   //  na página dedicada /revendedoras/conferencia, que persiste as devoluções pelo
   //  resellerStockService.processReturn. Estados/funções órfãos foram retirados.)
   const [returnsHistory, setReturnsHistory] = useState<ResellerReturn[]>([])
-  const [issues, setIssues] = useState<ResellerIssue[]>([])
-
-  // Comprovante de Fechamento / Acerto State
-  const [selectedSettlementReceipt, setSelectedSettlementReceipt] = useState<ResellerReturn | null>(
-    null,
-  )
-  const [isSettlementReceiptOpen, setIsSettlementReceiptOpen] = useState(false)
-
-  // Legacy / Historical Consignment Lists
-  const [legacyLists, setLegacyLists] = useState<ConsignmentList[]>([])
-  const [companySettings, setCompanySettings] = useState<AppSettings | null>(null)
-  const [activeContractList, setActiveContractList] = useState<ConsignmentList | null>(null)
-  const [contractModalOpen, setContractModalOpen] = useState(false)
 
   // Lightbox
   const [lightboxOpen, setLightboxOpen] = useState(false)
@@ -197,14 +165,6 @@ export default function ResellersUnifiedPage() {
         if (found) {
           setCurrentReseller(found)
         }
-      }
-
-      // Settings (for contracts if any)
-      try {
-        const setts = await companySettingsService.getSettings()
-        setCompanySettings(setts)
-      } catch {
-        /* ignore */
       }
     } catch (err) {
       console.error('Erro ao carregar dados iniciais:', err)
@@ -301,21 +261,17 @@ export default function ResellersUnifiedPage() {
       }
       if (isMounted) setContextLoadError(null)
       try {
-        const [dels, items, issuesList, returnsList, legacy, salesList] = await Promise.all([
+        const [dels, items, returnsList, salesList] = await Promise.all([
           resellerStockService.getDeliveries({ resellerId }),
           resellerStockService.getResellerStock(resellerId),
-          resellerStockService.getIssues({ resellerId }),
           resellerStockService.getReturns({ resellerId }),
-          resellerService.getConsignmentLists({ resellerId }),
           resellerStockService.getResellerSales({ resellerId }),
         ])
         if (!isMounted) return
 
         setDeliveries(dels)
         setStockItems(items)
-        setIssues(issuesList)
         setReturnsHistory(returnsList)
-        setLegacyLists(legacy)
         setResellerSales(salesList)
       } catch (err) {
         console.error('Erro ao carregar dados da revendedora:', err)
@@ -398,79 +354,6 @@ export default function ResellersUnifiedPage() {
     }
   }, [currentReseller?.id])
 
-  const loadDeliveries = async (resellerId: string) => {
-    setIsLoadingDeliveries(true)
-    try {
-      const res = await resellerStockService.getDeliveries({ resellerId })
-      setDeliveries(res)
-    } catch (err) {
-      console.error('Erro ao carregar entregas:', err)
-    } finally {
-      setIsLoadingDeliveries(false)
-    }
-  }
-
-  const loadIssues = async (resellerId: string) => {
-    try {
-      const list = await resellerStockService.getIssues({ resellerId })
-      setIssues(list)
-    } catch (err) {
-      console.error('Erro ao carregar pendências:', err)
-    }
-  }
-
-  const loadReturnsHistory = async (resellerId: string) => {
-    try {
-      const list = await resellerStockService.getReturns({ resellerId })
-      setReturnsHistory(list)
-    } catch (err) {
-      console.error('Erro ao carregar devoluções:', err)
-    }
-  }
-
-  const loadLegacyLists = async (resellerId: string) => {
-    try {
-      const data = await resellerService.getConsignmentLists({ resellerId })
-      setLegacyLists(data)
-    } catch (err) {
-      console.error('Erro ao carregar histórico legado:', err)
-    }
-  }
-
-  // Handle standalone sign on pending delivery.
-  // A assinatura de recebimento é aceita mesmo em entrega cujas peças já foram
-  // totalmente devolvidas (status derivado "Devolvida / Finalizada") — é apenas
-  // um registro histórico. Em caso de falha do backend, o erro é capturado aqui
-  // e vira um aviso claro em português; NUNCA é relançado — relançar cairia no
-  // handler global de erro do app, que mostra "Something went wrong" e desloga
-  // o usuário (bug corrigido na 0.0.147).
-  const handleSaveSignature = async (dataUrl: string) => {
-    if (!signingDelivery || !currentReseller) return
-    try {
-      // Rede de segurança: comprime a assinatura (largura máx. 400px, JPEG)
-      // para que o payload caiba em qualquer limite residual do campo de texto.
-      const compressedSignature = await compressSignatureDataUrl(dataUrl)
-      await resellerStockService.signDelivery({
-        delivery_id: signingDelivery.id,
-        signature_data: compressedSignature,
-        signer_name: currentReseller.name || user?.name,
-      })
-      toast.success('Assinatura da entrega confirmada com sucesso!')
-      setSigningDelivery(null)
-      loadDeliveries(currentReseller.id)
-    } catch (err) {
-      // Aviso claro em português (não silencioso): o hook responde { error: "..." }
-      // e o SDK exibiria "Something went wrong." sem o helper.
-      console.error('Erro ao salvar assinatura da entrega:', err)
-      toast.error('Não foi possível salvar a assinatura: ' + getBackendErrorMessage(err), {
-        duration: 8000,
-      })
-      // Fecha o pad de assinatura para a tela continuar utilizável; os dados
-      // da entrega e o card permanecem como estavam.
-      setSigningDelivery(null)
-    }
-  }
-
   // Overall metrics calculation
   const resellerOverviewList = resellers
     .filter((r) => {
@@ -508,12 +391,6 @@ export default function ResellersUnifiedPage() {
   // Código de identificação da revendedora: derivado do usuário vinculado (login),
   // pois a collection resellers não possui campo próprio de código.
   const resellerCode = (r: Reseller): string => r.expand?.user?.id || r.id || '—'
-
-  const pendingIssuesList = issues.filter((i) => i.status === 'pending')
-  const totalPendingDue = pendingIssuesList.reduce(
-    (acc, i) => acc + (i.scaglioni_due_total || 0),
-    0,
-  )
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
@@ -1134,6 +1011,15 @@ export default function ResellersUnifiedPage() {
         delivery={termDelivery}
         isOpen={termDelivery !== null}
         onClose={() => setTermDelivery(null)}
+      />
+
+      {/* Lightbox de fotos dos produtos (visualização em tela cheia com navegação) */}
+      <ImageLightbox
+        open={lightboxOpen}
+        onClose={() => setLightboxOpen(false)}
+        photos={lightboxPhotos}
+        initialIndex={lightboxIndex}
+        title={lightboxTitle}
       />
     </div>
   )
