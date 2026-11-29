@@ -31,6 +31,8 @@ type FinancialMovement = {
   paymentMethod: string
   value: number
   status: string
+  /** Apenas para acertos: data real do pagamento (paid_at) */
+  paidAt?: string
   /** Apenas para devoluções (abre modal com itens) */
   returnRef?: ResellerReturn
 }
@@ -40,6 +42,8 @@ const PAYMENT_LABELS: Record<string, string> = {
   pix: 'PIX',
   credit_card: 'Cartão de Crédito',
   debit_card: 'Cartão de Débito',
+  bank_transfer: 'Transferência Bancária',
+  other: 'Outro',
 }
 
 const STATUS_LABELS: Record<string, string> = {
@@ -95,6 +99,11 @@ export function FinancialMovementsTab({
       if (period.end) filters.push(`created <= '${period.end}'`)
 
       const filterStr = filters.length > 0 ? filters.join(' && ') : undefined
+      // Acertos usam paid_at como data real do pagamento (não o created do registro)
+      const paidAtFilters: string[] = []
+      if (period.start) paidAtFilters.push(`paid_at >= '${period.start}'`)
+      if (period.end) paidAtFilters.push(`paid_at <= '${period.end}'`)
+      const paidAtFilterStr = paidAtFilters.length > 0 ? paidAtFilters.join(' && ') : undefined
       const sort = '-created'
 
       const [sales, resellerSales, settlements, returns] = await Promise.all([
@@ -104,7 +113,7 @@ export function FinancialMovementsTab({
           .getFullList<any>({ filter: filterStr, sort, expand: 'reseller,customer' }),
         pb
           .collection('reseller_settlement_payments')
-          .getFullList<any>({ filter: filterStr, sort, expand: 'reseller,return' }),
+          .getFullList<any>({ filter: paidAtFilterStr, sort, expand: 'reseller,return_ref' }),
         pb.collection('reseller_returns').getFullList<any>({
           filter: filterStr ? `${filterStr} && status != 'cancelled'` : `status != 'cancelled'`,
           sort,
@@ -144,16 +153,18 @@ export function FinancialMovementsTab({
       }
 
       // 3. Acertos/pagamentos de consignação
+      // Schema real: reseller, return_ref, method (pix|cash|credit_card|debit_card|bank_transfer|other), amount, paid_at, notes
       for (const st of settlements || []) {
         financial.push({
           id: `settlement:${st.id}`,
           kind: 'settlement',
-          created: st.created,
-          code: st?.expand?.return?.code || st?.return_code || '',
+          created: st.paid_at || st.created,
+          paidAt: st.paid_at || '',
+          code: st?.expand?.return_ref?.code || '',
           party: st?.expand?.reseller?.name || '—',
-          paymentMethod: st?.payment_method || '',
-          value: st?.amount || st?.value || 0,
-          status: st?.financial_status || st?.status || '',
+          paymentMethod: st?.method || '',
+          value: st?.amount ?? 0,
+          status: '',
         })
       }
 

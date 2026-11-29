@@ -23,20 +23,24 @@ type ProductMovement = {
   product_id: string
   product_name: string
   product_code: string
-  barcode: string
-  type: string // entrada | saida | ajuste | importacao | ...
-  old_qty: number
-  new_qty: number
-  diff: number
-  reason: string
-  operator: string
-  photo_url?: string
+  photo_url: string
+  tipo: string // ajuste_manual | entrada | saida | importacao
+  quantidade_anterior: number
+  quantidade_nova: number
+  diferenca: number
+  origem: string
+  observacao: string
+  operador_id: string
+  operator_name: string
 }
 
+/** Valores reais do select `tipo` da coleção stock_movements */
+const MOVEMENT_TYPES = ['ajuste_manual', 'entrada', 'saida', 'importacao'] as const
+
 const TYPE_LABELS: Record<string, string> = {
+  ajuste_manual: 'Ajuste manual',
   entrada: 'Entrada',
   saida: 'Saída',
-  ajuste: 'Ajuste',
   importacao: 'Importação',
 }
 
@@ -56,12 +60,6 @@ export function ProductMovementsTab({ period, search, reloadKey }: ProductMoveme
   const [isLoading, setIsLoading] = useState(true)
   const [page, setPage] = useState(1)
 
-  // Cache de fotos/nomes de produto para não buscar o mesmo produto várias vezes
-  const productCache = useMemo(
-    () => new Map<string, { name: string; code: string; photo: string }>(),
-    [],
-  )
-
   // ─── Carregamento ───────────────────────────────────────────────────────────
 
   const loadMovements = useCallback(async () => {
@@ -75,47 +73,31 @@ export function ProductMovementsTab({ period, search, reloadKey }: ProductMoveme
       const movements = await pb.collection('stock_movements').getFullList<any>({
         filter: filterStr,
         sort: '-created',
+        expand: 'product,operador',
       })
 
-      const mapped: ProductMovement[] = []
-      for (const m of movements || []) {
-        const productId = m?.product || ''
-        const productMeta = productCache.get(productId)
-
-        mapped.push({
+      const mapped: ProductMovement[] = (movements || []).map((m: any) => {
+        const p = m?.expand?.product
+        const op = m?.expand?.operador
+        const anterior = m?.quantidade_anterior ?? 0
+        const nova = m?.quantidade_nova ?? 0
+        return {
           id: m.id,
           created: m.created,
-          product_id: productId,
-          product_name: productMeta?.name || m?.product_name || '',
-          product_code: productMeta?.code || m?.product_code || '',
-          barcode: m?.barcode || m?.codigo_barras || '',
-          type: m?.type || m?.movement_type || '',
-          old_qty: m?.old_quantity ?? m?.previous_qty ?? 0,
-          new_qty: m?.new_quantity ?? m?.quantity_after ?? 0,
-          diff:
-            m?.difference ??
-            (m?.new_quantity ?? m?.quantity_after ?? 0) - (m?.old_quantity ?? m?.previous_qty ?? 0),
-          reason: m?.reason || m?.origin || '',
-          operator: m?.operator_name || m?.expand?.operator?.name || m?.operator || '',
-        })
-
-        // Busca metadados do produto só quando ainda não estão em cache
-        if (productId && !productMeta) {
-          productCache.set(productId, { name: '', code: '', photo: '' })
-          pb.collection('products')
-            .getOne<any>(productId)
-            .then((p: any) => {
-              productCache.set(productId, {
-                name: p?.nome_produto || p?.description || p?.name || '',
-                code: p?.code || '',
-                photo: getProductDisplayPhoto(p),
-              })
-              // força refresh leve para pintar as fotos/nomes
-              setItems((prev) => [...prev])
-            })
-            .catch(() => {})
+          product_id: m?.product || '',
+          product_name: p?.nome_produto || p?.description || '',
+          product_code: p?.code || '',
+          photo_url: getProductDisplayPhoto(p),
+          tipo: m?.tipo || '',
+          quantidade_anterior: anterior,
+          quantidade_nova: nova,
+          diferenca: m?.diferenca ?? nova - anterior,
+          origem: m?.origem || '',
+          observacao: m?.observacao || '',
+          operador_id: m?.operador || '',
+          operator_name: op?.name || '',
         }
-      }
+      })
 
       setItems(mapped)
       setPage(1)
@@ -124,7 +106,7 @@ export function ProductMovementsTab({ period, search, reloadKey }: ProductMoveme
     } finally {
       setIsLoading(false)
     }
-  }, [period, productCache])
+  }, [period])
 
   useEffect(() => {
     loadMovements()
@@ -136,10 +118,11 @@ export function ProductMovementsTab({ period, search, reloadKey }: ProductMoveme
 
   const filtered = useMemo(() => {
     return items.filter((it) => {
-      if (typeFilter !== 'all' && it.type !== typeFilter) return false
-      if (operatorFilter !== 'all' && (it.operator || '') !== operatorFilter) return false
+      if (typeFilter !== 'all' && it.tipo !== typeFilter) return false
+      if (operatorFilter !== 'all' && (it.operador_id || '') !== operatorFilter) return false
       if (searchLower) {
-        const haystack = `${it.product_code} ${it.product_name} ${it.barcode}`.toLowerCase()
+        const haystack =
+          `${it.product_code} ${it.product_name} ${it.origem} ${it.observacao}`.toLowerCase()
         if (!haystack.includes(searchLower)) return false
       }
       return true
@@ -150,16 +133,14 @@ export function ProductMovementsTab({ period, search, reloadKey }: ProductMoveme
   const safePage = Math.min(page, totalPages)
   const pageItems = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE)
 
-  const availableTypes = useMemo(() => {
-    const set = new Set<string>()
-    for (const it of items) if (it.type) set.add(it.type)
-    return Array.from(set)
-  }, [items])
-
   const availableOperators = useMemo(() => {
-    const set = new Set<string>()
-    for (const it of items) if (it.operator) set.add(it.operator)
-    return Array.from(set)
+    const map = new Map<string, string>()
+    for (const it of items) {
+      if (it.operador_id && !map.has(it.operador_id)) {
+        map.set(it.operador_id, it.operator_name || it.operador_id)
+      }
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }))
   }, [items])
 
   // ─── Render ─────────────────────────────────────────────────────────────────
@@ -182,9 +163,9 @@ export function ProductMovementsTab({ period, search, reloadKey }: ProductMoveme
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">Todos os tipos</SelectItem>
-              {availableTypes.map((t) => (
+              {MOVEMENT_TYPES.map((t) => (
                 <SelectItem key={t} value={t}>
-                  {TYPE_LABELS[t] || t}
+                  {TYPE_LABELS[t]}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -205,8 +186,8 @@ export function ProductMovementsTab({ period, search, reloadKey }: ProductMoveme
             <SelectContent>
               <SelectItem value="all">Todos os operadores</SelectItem>
               {availableOperators.map((o) => (
-                <SelectItem key={o} value={o}>
-                  {o}
+                <SelectItem key={o.id} value={o.id}>
+                  {o.name}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -237,17 +218,13 @@ export function ProductMovementsTab({ period, search, reloadKey }: ProductMoveme
                   <th className="py-2.5 px-3">Tipo</th>
                   <th className="py-2.5 px-3 text-center">Antes → Depois</th>
                   <th className="py-2.5 px-3 text-center">Diferença</th>
-                  <th className="py-2.5 px-3">Origem/Motivo</th>
+                  <th className="py-2.5 px-3">Origem</th>
+                  <th className="py-2.5 px-3">Observação</th>
                   <th className="py-2.5 px-3">Operador</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5DFD5]">
                 {pageItems.map((it) => {
-                  const meta = productCache.get(it.product_id)
-                  const displayName = it.product_name || meta?.name || ''
-                  const displayCode = it.product_code || meta?.code || ''
-                  const photoUrl = it.photo_url ?? meta?.photo ?? ''
-
                   return (
                     <tr key={it.id} className="hover:bg-[#FDFBF7]">
                       <td className="py-2.5 px-3 text-[#6B555E] whitespace-nowrap">
@@ -255,10 +232,10 @@ export function ProductMovementsTab({ period, search, reloadKey }: ProductMoveme
                       </td>
                       <td className="py-2.5 px-3">
                         <div className="flex items-center gap-2.5">
-                          {photoUrl ? (
+                          {it.photo_url ? (
                             <img
-                              src={photoUrl}
-                              alt={displayName || 'Produto'}
+                              src={it.photo_url}
+                              alt={it.product_name || 'Produto'}
                               className="h-9 w-9 rounded-md object-cover border border-[#E5DFD5]"
                               width={36}
                               height={36}
@@ -270,10 +247,10 @@ export function ProductMovementsTab({ period, search, reloadKey }: ProductMoveme
                           )}
                           <div className="min-w-0">
                             <strong className="font-mono text-[#7A5C2E] block">
-                              {displayCode || '—'}
+                              {it.product_code || '—'}
                             </strong>
                             <span className="text-[#2D2A26] block truncate max-w-[220px]">
-                              {displayName || '—'}
+                              {it.product_name || '—'}
                             </span>
                           </div>
                         </div>
@@ -283,23 +260,26 @@ export function ProductMovementsTab({ period, search, reloadKey }: ProductMoveme
                           variant="outline"
                           className="text-[10px] border-[#E5DFD5] text-[#2D2A26]"
                         >
-                          {TYPE_LABELS[it.type] || it.type || '—'}
+                          {TYPE_LABELS[it.tipo] || it.tipo || '—'}
                         </Badge>
                       </td>
                       <td className="py-2.5 px-3 text-center whitespace-nowrap text-[#2D2A26]">
-                        {it.old_qty} → {it.new_qty}
+                        {it.quantidade_anterior} → {it.quantidade_nova}
                       </td>
                       <td className="py-2.5 px-3 text-center font-bold whitespace-nowrap">
-                        {it.diff > 0 ? (
-                          <span className="text-emerald-700">+{it.diff}</span>
-                        ) : it.diff < 0 ? (
-                          <span className="text-red-700">{it.diff}</span>
+                        {it.diferenca > 0 ? (
+                          <span className="text-emerald-700">+{it.diferenca}</span>
+                        ) : it.diferenca < 0 ? (
+                          <span className="text-red-700">{it.diferenca}</span>
                         ) : (
                           <span className="text-[#8C8275]">0</span>
                         )}
                       </td>
-                      <td className="py-2.5 px-3 text-[#6B555E]">{it.reason || '—'}</td>
-                      <td className="py-2.5 px-3 text-[#6B555E]">{it.operator || '—'}</td>
+                      <td className="py-2.5 px-3 text-[#6B555E]">{it.origem || '—'}</td>
+                      <td className="py-2.5 px-3 text-[#6B555E] max-w-[200px] truncate">
+                        {it.observacao || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-[#6B555E]">{it.operator_name || '—'}</td>
                     </tr>
                   )
                 })}
