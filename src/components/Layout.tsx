@@ -34,6 +34,7 @@ import {
   List,
   FileDown,
   ScanBarcode,
+  ArrowLeftRight,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -267,6 +268,7 @@ export default function Layout() {
         { to: '/produtos', label: 'Cadastrar Produtos', icon: PackagePlus },
         { to: '/estoque', label: 'Estoque', icon: Boxes },
         { to: '/etiquetas', label: 'Gerar Etiquetas', icon: Tag },
+        { to: '/movimentacoes', label: 'Movimentações', icon: ArrowLeftRight },
         { to: '/consulta-produto', label: 'Consulta por Código', icon: ScanBarcode },
         {
           to: '/revendedoras',
@@ -339,6 +341,9 @@ export default function Layout() {
         ...(canManageInternal ? [{ to: '/estoque', label: 'Estoque', icon: Boxes }] : []),
         ...(canManageInternal && !isReseller
           ? [{ to: '/etiquetas', label: 'Gerar Etiquetas', icon: Tag }]
+          : []),
+        ...(canManageInternal
+          ? [{ to: '/movimentacoes', label: 'Movimentações', icon: ArrowLeftRight }]
           : []),
         { to: '/consulta-produto', label: 'Consulta por Código', icon: ScanBarcode },
 

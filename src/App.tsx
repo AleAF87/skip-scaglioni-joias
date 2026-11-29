@@ -44,6 +44,7 @@ import ResellerConferencePage from '@/pages/ResellerConferencePage'
 import PublicResellerStore from '@/pages/PublicResellerStore'
 import InstallAppPage from '@/pages/InstallAppPage'
 import ProductLookupPage from '@/pages/ProductLookupPage'
+import MovimentacoesPage from '@/pages/MovimentacoesPage'
 
 export default function App() {
   return (
@@ -169,6 +170,16 @@ export default function App() {
                 element={
                   <ProtectedRoute allowedRoles={['admin', 'operator']}>
                     <BarcodeLabelsPage />
+                  </ProtectedRoute>
+                }
+              />
+
+              {/* Movimentações (Financeiro + Produtos) — operador/admin apenas */}
+              <Route
+                path="movimentacoes"
+                element={
+                  <ProtectedRoute allowedRoles={['admin', 'operator']}>
+                    <MovimentacoesPage />
                   </ProtectedRoute>
                 }
               />
