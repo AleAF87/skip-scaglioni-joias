@@ -38,12 +38,13 @@ import { getProductFullName } from '@/types/labelContent'
 import { Product, Reseller, ResellerStockItem } from '@/types'
 import { useAuth } from '@/contexts/AuthContext'
 import { ScanAudioSelector } from '@/components/resellers/ScanAudioSelector'
+import { useScanAudio } from '@/hooks/useScanAudio'
+import { playScanFeedback } from '@/lib/scanAudioFeedback'
 import {
-  ScanAudioMode,
-  getScanAudioMode,
-  playScanFeedback,
-  saveScanAudioMode,
-} from '@/lib/scanAudioFeedback'
+  buildDeliveryBlocksSnapshot,
+  DELIVERY_BLOCKS_SNAPSHOT_FIELD,
+  getDeliveryBlocksSnapshot,
+} from '@/lib/blocksSnapshot'
 
 /**
  * Montagem da Maleta (página dedicada /revendedoras/entrega?reseller=<id>).
@@ -54,6 +55,10 @@ import {
  * - Leitor de código de barras global (fase capture): lê sem precisar de foco no campo,
  *   limpa o valor anterior e inclui o produto automaticamente.
  * - Fotos com zoom (lightbox) no estoque e na lista da maleta.
+ * - Blocos: cada bloco guarda a LISTA de peças (IDs dos produtos). Clicar em um
+ *   bloco direciona a próxima leitura para ele; na confirmação, o retrato dos
+ *   blocos (seq + IDs) é gravado na maleta (reseller_deliveries.blocks_snapshot)
+ *   e impresso no Termo de Recebimento.
  */
 
 const SCAN_BURST_GAP_MS = 120 // teclas do leitor chegam em rajada (<120ms entre elas)
@@ -72,7 +77,8 @@ function productPhotoUrls(p: Product): string[] {
   return urls
 }
 
-/** Rótulo da divisória do bloco, ex.: "Bloco 1 — 9 peças". */
+/** Rótulo da divisória do bloco, ex.: "Bloco 1 — 9 peças".
+ */
 function blockDividerLabel(blockIndex: number, pieces: number): string {
   return `Bloco ${blockIndex + 1} — ${pieces} peça${pieces === 1 ? '' : 's'}`
 }
@@ -113,16 +119,11 @@ export default function ResellerDeliveryPage() {
   const [isCreatingBlock, setIsCreatingBlock] = useState(false)
 
   // Retorno sonoro da leitura (por usuário, salvo no localStorage)
-  const [audioMode, setAudioMode] = useState<ScanAudioMode>('mute')
-  const audioModeRef = useRef<ScanAudioMode>('mute')
-  audioModeRef.current = audioMode
-  useEffect(() => {
-    setAudioMode(getScanAudioMode(user?.id))
-  }, [user?.id])
-  const handleAudioModeChange = (mode: ScanAudioMode) => {
-    setAudioMode(mode)
-    saveScanAudioMode(user?.id, mode)
-  }
+  const { audioMode, audioModeRef, changeAudioMode: handleAudioModeChange } = useScanAudio(user?.id)
+  // Bloco alvo da leitura: índice do bloco fechado clicado (ou null = fluxo normal)
+  const [targetBlockIndex, setTargetBlockIndex] = useState<number | null>(null)
+  const targetBlockRef = useRef<number | null>(null)
+  targetBlockRef.current = targetBlockIndex
 
   // Modal de conferência
   const [conferenceOpen, setConferenceOpen] = useState(false)
@@ -208,7 +209,7 @@ export default function ResellerDeliveryPage() {
   // Inclusão de produto na maleta (persiste no PocketBase na hora)
   // ---------------------------------------------------------------------
   const addProductToBasket = useCallback(
-    async (prod: Product): Promise<boolean> => {
+    async (prod: Product, targetBlock: number | null): Promise<boolean> => {
       if (!resellerId) return false
       const existing = draftItems.find((it) => isSameBasketProduct(it.product, prod))
       const stockQty = prod.quantity ?? 0
@@ -238,6 +239,20 @@ export default function ResellerDeliveryPage() {
           setDraftItems((prev) => [item, ...prev])
           toast.success(`Adicionada à maleta: ${prod.code}`)
         }
+        if (targetBlock !== null) {
+          // A peça lida entra NAQUELE bloco (lista de IDs no registro do bloco).
+          try {
+            const next = await deliveryBlocksService.addItemToBlock(
+              resellerId,
+              targetBlock,
+              prod.id,
+            )
+            setBlocksState(next)
+          } catch (err) {
+            console.error('Erro ao adicionar a peça ao bloco:', err)
+            toast.error('A peça entrou na maleta, mas falhou ao entrar no bloco. Tente reler.')
+          }
+        }
         setScanAlert(null)
         return true
       } catch (err) {
@@ -258,10 +273,11 @@ export default function ResellerDeliveryPage() {
       try {
         const loc = locateBlockForItem(blocksState, itemIndex)
         if (loc.blockIndex === null) return
-        const next = await deliveryBlocksService.removePieces(
+        const next = await deliveryBlocksService.removeItemPiece(
           resellerId,
           loc.blockIndex,
-          removedQty,
+          itemIndex,
+          draftItems,
         )
         setBlocksState(next)
       } catch (err) {
@@ -269,7 +285,7 @@ export default function ResellerDeliveryPage() {
         toast.error('A peça saiu da maleta, mas falhou ao atualizar o bloco no PocketBase.')
       }
     },
-    [blocksState, resellerId],
+    [blocksState, resellerId, draftItems],
   )
 
   const removeDraftItem = async (draftId: string) => {
@@ -312,6 +328,7 @@ export default function ResellerDeliveryPage() {
       setScanInput('')
       setIsProcessingScan(true)
       setScanAlert(null)
+      let soundPlayed = false
       try {
         let found: Product | undefined = undefined
         try {
@@ -321,24 +338,47 @@ export default function ResellerDeliveryPage() {
           } else if (resolved?.ambiguous && resolved.variations?.length) {
             setScanAlert(
               resolved.message ||
-                `Código possui variações (${resolved.variations.map((v) => v.variacao).join(', ')}). Leia o código completo da variação.`,
+                `Código possui variações (${resolved.variations
+                  .map((v) => v.variacao)
+                  .join(', ')}). Leia o código completo da variação.`,
             )
-            void playScanFeedback(audioModeRef.current, 'failed', code)
+            void playScanFeedback(audioModeRef.current, 'error', code)
+            soundPlayed = true
             return false
           }
-        } catch {
-          /* fallback abaixo */
+        } catch (err) {
+          // Falha de resolução (rede/servidor) NUNCA escapa mais: o fallback
+          // local, a busca e este catch mostram o código lido e tocam o bipe
+          // de erro padrão (o mesmo de "não encontrado").
+          console.error('Erro ao resolver o código lido:', err)
+          setScanAlert(
+            `Erro ao consultar o código "${code}" no servidor. A peça NÃO foi adicionada — tente novamente.`,
+          )
+          void playScanFeedback(audioModeRef.current, 'error', code)
+          soundPlayed = true
+          return false
         }
         if (!found) {
           found = availableProducts.find((p) => isExactCodeMatch(p, code))
         }
         if (!found) {
-          const res = await productService.getProducts({ search: code, perPage: 10 })
-          found = res.items.find((p) => isExactCodeMatch(p, code))
+          try {
+            const res = await productService.getProducts({ search: code, perPage: 10 })
+            found = res.items.find((p) => isExactCodeMatch(p, code))
+          } catch (err) {
+            console.error('Erro na busca por código:', err)
+            setScanAlert(
+              `Erro ao consultar o código "${code}" no servidor. A peça NÃO foi adicionada — tente novamente.`,
+            )
+            void playScanFeedback(audioModeRef.current, 'error', code)
+            soundPlayed = true
+            return false
+          }
         }
         if (!found) {
           setScanAlert(`Código "${code}" não encontrado no cadastro de produtos.`)
-          void playScanFeedback(audioModeRef.current, 'notFound', code)
+          void playScanFeedback(audioModeRef.current, 'error', code)
+          soundPlayed = true
           return false
         }
         // Código-base de produto com variações não movimenta estoque: exige a variação
@@ -349,11 +389,15 @@ export default function ResellerDeliveryPage() {
           setScanAlert(
             `O código "${found.code}" possui variações. Leia o código completo da variação (ex.: "${found.code} Aro 16").`,
           )
-          void playScanFeedback(audioModeRef.current, 'failed', code)
+          void playScanFeedback(audioModeRef.current, 'error', code)
+          soundPlayed = true
           return false
         }
-        const added = await addProductToBasket(found)
-        void playScanFeedback(audioModeRef.current, added ? 'ok' : 'failed', code, found)
+        const added = await addProductToBasket(found, targetBlockRef.current)
+        setTargetBlockIndex(null)
+        if (!soundPlayed) {
+          void playScanFeedback(audioModeRef.current, added ? 'ok' : 'error', code, found)
+        }
         return added
       } finally {
         setIsProcessingScan(false)
@@ -451,7 +495,10 @@ export default function ResellerDeliveryPage() {
     if (!resellerId || draftItems.length === 0) return
     setIsSubmittingDelivery(true)
     try {
-      await resellerStockService.createDelivery({
+      // Retrato dos blocos (seq + IDs das peças) gravado NA maleta cadastrada,
+      // antes de os registros de bloco serem apagados na confirmação.
+      const blocksSnapshot = buildDeliveryBlocksSnapshot(blocksState)
+      const delivery = await resellerStockService.createDelivery({
         reseller_id: resellerId,
         items: draftItems.map((it) => ({
           product_id: it.product.id,
@@ -460,6 +507,16 @@ export default function ResellerDeliveryPage() {
         })),
         notes: deliveryNotes.trim() || undefined,
       })
+      if (delivery?.id && blocksSnapshot.length > 0) {
+        try {
+          await pb
+            .collection('reseller_deliveries')
+            .update(delivery.id, { blocks_snapshot: blocksSnapshot })
+        } catch (err) {
+          console.error('Erro ao gravar o retrato dos blocos na maleta:', err)
+          toast.error('Entrega confirmada, mas o retrato dos blocos não ficou gravado na maleta.')
+        }
+      }
       await deliveryDraftService.clear(resellerId)
       await deliveryBlocksService.clear(resellerId)
       setDraftItems([])
@@ -480,17 +537,23 @@ export default function ResellerDeliveryPage() {
   // ---------------------------------------------------------------------
   const handleSeparateBlock = async () => {
     if (!resellerId || isCreatingBlock) return
-    const piecesSinceLastCut = totalPieces - blocksState.closedBlocks.reduce((a, b) => a + b, 0)
+    const piecesSinceLastCut = totalPieces - countClosedBlockPieces(blocksState)
     if (piecesSinceLastCut <= 0) {
       toast.error('Nenhuma peça lançada desde o último bloco para separar.')
       return
     }
     setIsCreatingBlock(true)
     try {
-      const next = await deliveryBlocksService.addBlock(resellerId, piecesSinceLastCut)
+      // O bloco nasce com a LISTA de IDs das peças lançadas desde o último corte
+      // (em ordem: mais antigas primeiro, como foram lidas na maleta).
+      const pieceIds = draftItems
+        .slice()
+        .reverse()
+        .flatMap((it) => Array<string>(it.quantity).fill(it.product.id))
+      const next = await deliveryBlocksService.addBlock(resellerId, pieceIds)
       setBlocksState(next)
       toast.success(
-        `Bloco #${next.closedBlocks.length} separado com ${piecesSinceLastCut} peça(s).`,
+        `Bloco #${next.closedBlocks.length} separado com ${pieceIds.length} peça(s). Clique no bloco para ler peças nele.`,
       )
     } catch (err) {
       console.error('Erro ao separar bloco:', err)
