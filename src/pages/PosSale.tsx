@@ -71,6 +71,7 @@ import {
   FileText,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { useBarcodeUsbScanner } from '@/hooks/useBarcodeUsbScanner'
 
 const LEAVE_CONFIRMATION_TEXT = 'deseja realmente sair da página e perder toda a lista'
 
@@ -825,14 +826,9 @@ export default function PosSale() {
   // Leitor físico de código de barras — captura global da página
   // ============================================================
   // O leitor físico digita o código como um teclado (rajada rápida terminando em
-  // Enter) e o vendedor muitas vezes esquece de clicar no campo. Então o PDV
-  // escuta o teclado DA PÁGINA INTEIRA: qualquer rajada "impossível para humano"
-  // é tratada como leitura de código de barras, mesmo sem foco em campo nenhum.
-  // Humanos não digitam tão rápido: intervalo entre teclas <= 60ms e
-  // código >= 4 caracteres terminando em Enter, com a rajada inteira em < 1s.
-  const barcodeGlobalBufferRef = useRef<{ chars: string; firstAt: number; lastAt: number } | null>(
-    null,
-  )
+  // Enter) e o vendedor muitas vezes esquece de clicar no campo. A captura global
+  // agora é o padrão do sistema (useBarcodeUsbScanner), declarada logo abaixo de
+  // processScannedCode.
   const isGlobalScanBusyRef = useRef(false)
 
   const processScannedCode = useCallback(
@@ -912,65 +908,10 @@ export default function PosSale() {
     [products, filteredProducts, addToCart],
   )
 
-  useEffect(() => {
-    const isTypingInField = () => {
-      // Se o foco já está num campo de texto (busca, quantidade, cliente, desconto...),
-      // a digitação é humana: não intercepta. O campo de código também não entra aqui,
-      // porque ele tem o próprio onKeyDown.
-      const active = document.activeElement as HTMLElement | null
-      return Boolean(
-        active &&
-        (active === barcodeInputRef.current ||
-          active.tagName === 'INPUT' ||
-          active.tagName === 'TEXTAREA' ||
-          active.isContentEditable ||
-          active.tagName === 'SELECT'),
-      )
-    }
-
-    const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.key.length !== 1 && e.key !== 'Enter' && e.key !== 'Tab') return
-      if (isTypingInField()) {
-        barcodeGlobalBufferRef.current = null
-        return
-      }
-
-      const now = Date.now()
-      const buf = barcodeGlobalBufferRef.current
-
-      // Enter encerra a rajada: se parecer leitura de leitor, processa como código
-      if (e.key === 'Enter') {
-        if (buf && buf.chars.length >= 4 && now - buf.firstAt < 1000) {
-          e.preventDefault()
-          e.stopPropagation()
-          barcodeGlobalBufferRef.current = null
-          setIsScannerArmed(false)
-          processScannedCode(buf.chars)
-        }
-        barcodeGlobalBufferRef.current = null
-        return
-      }
-
-      if (e.key === 'Tab') {
-        barcodeGlobalBufferRef.current = null
-        return
-      }
-
-      // Caractere comum: só continua buffer se a rajada estiver rápida
-      if (!buf) {
-        barcodeGlobalBufferRef.current = { chars: e.key, firstAt: now, lastAt: now }
-        return
-      }
-      if (now - buf.lastAt > 60 || now - buf.firstAt >= 1000) {
-        barcodeGlobalBufferRef.current = { chars: e.key, firstAt: now, lastAt: now }
-        return
-      }
-      barcodeGlobalBufferRef.current = { ...buf, chars: buf.chars + e.key, lastAt: now }
-    }
-
-    window.addEventListener('keydown', handleGlobalKeyDown, true)
-    return () => window.removeEventListener('keydown', handleGlobalKeyDown, true)
-  }, [processScannedCode])
+  // Leitor físico: capturador global padrão do sistema (useBarcodeUsbScanner),
+  // extraído da maleta. Lê sem foco no campo; com o campo focado, intercepta a
+  // rajada e o código chega COMPLETO via callback (nunca preso no 1º dígito).
+  useBarcodeUsbScanner(processScannedCode, { enabled: !scannerOpen })
 
   // Rearmamento automático: quando o foco sai do campo de escaneamento, ele volta
   // sozinho após ~0,5s — exceto se o usuário estiver digitando ativamente em outro

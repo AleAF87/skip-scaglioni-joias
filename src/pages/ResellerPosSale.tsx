@@ -48,6 +48,7 @@ import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { toast } from 'sonner'
 import { Link } from 'react-router-dom'
+import { useBarcodeUsbScanner } from '@/hooks/useBarcodeUsbScanner'
 
 interface CartItem {
   uid: string
@@ -357,6 +358,18 @@ export default function ResellerPosSale() {
     const ok = addCartLine(foundStockItem)
     return ok
   }
+
+  // Leitor físico (USB): capturador global padrão do sistema — lê sem clicar no
+  // campo. Limpa o valor anterior e lança o código novo completo no campo de busca
+  // (feedback visual) e no carrinho; comportamento idêntico ao Enter no campo.
+  useBarcodeUsbScanner(
+    (code) => {
+      setSearchFilter(code)
+      void handleScanCode(code)
+      setSearchFilter('')
+    },
+    { enabled: !scannerOpen },
+  )
 
   // Calculations
   const subtotal = cart.reduce((acc, c) => acc + c.quantity * c.unit_price, 0)

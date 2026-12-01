@@ -78,6 +78,7 @@ import {
 import { toast } from 'sonner'
 import { BarcodeScannerModal } from '@/components/pos/BarcodeScannerModal'
 import { Link } from 'react-router-dom'
+import { useBarcodeUsbScanner } from '@/hooks/useBarcodeUsbScanner'
 import {
   SortField,
   SortDirection,
@@ -949,6 +950,11 @@ export default function StockInventory() {
       return false
     }
   }
+
+  // Leitor físico (USB): capturador global padrão do sistema — lê sem clicar no
+  // campo de busca e substitui o valor anterior pelo código novo completo
+  // (handleBarcodeScan já grava o texto lido no campo).
+  useBarcodeUsbScanner((code) => void handleBarcodeScan(code), { enabled: !scannerOpen })
 
   return (
     <div className="space-y-6">

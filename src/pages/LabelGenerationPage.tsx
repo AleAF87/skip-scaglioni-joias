@@ -46,6 +46,7 @@ import { ImageLightbox } from '@/components/ImageLightbox'
 import { useAuth } from '@/contexts/AuthContext'
 import { BarcodeScannerModal } from '@/components/pos/BarcodeScannerModal'
 import { BarcodeBatchUploadModal } from '@/components/labels/BarcodeBatchUploadModal'
+import { useBarcodeUsbScanner } from '@/hooks/useBarcodeUsbScanner'
 import { MatchResult } from '@/lib/barcodeBatchMatcher'
 import {
   labelDraftService,
@@ -651,37 +652,16 @@ export default function LabelGenerationPage() {
     }
   }, [])
 
-  // Leitor físico: lê INDEPENDENTE de o campo estar selecionado.
-  // Buffer global de teclas rápidas; Enter finaliza a leitura e resolve.
-  useEffect(() => {
-    let buffer = ''
-    let lastTime = 0
-    const handler = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null
-      const isTypingField =
-        !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
-      // Digitando num campo (busca/quantidade): o Enter do campo resolve; não intercepta.
-      if (isTypingField) return
-      if (e.key === 'Enter') {
-        const code = buffer.trim()
-        buffer = ''
-        if (code) {
-          e.preventDefault()
-          void handleScan(code)
-        }
-        return
-      }
-      if (e.key.length === 1) {
-        const now = Date.now()
-        // Nova leitura (pausa longa): descarta o buffer anterior — nunca acumular.
-        if (now - lastTime > 100) buffer = ''
-        buffer += e.key
-        lastTime = now
-      }
-    }
-    window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
-  }, [handleScan])
+  // Leitor físico (USB): capturador global padrão do sistema (useBarcodeUsbScanner) —
+  // lê INDEPENDENTE de o campo estar selecionado, substitui o valor anterior da busca
+  // pelo código novo completo e resolve (mesma rota do Enter no campo).
+  useBarcodeUsbScanner(
+    (code) => {
+      setSearch(code)
+      void handleScan(code)
+    },
+    { enabled: !scannerOpen },
+  )
 
   // Enter no campo de busca também resolve (digitação manual no formato do PDV).
   const handleSearchSubmit = (e: React.FormEvent) => {

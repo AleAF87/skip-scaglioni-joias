@@ -40,6 +40,7 @@ import { Product, Reseller, ResellerStockItem } from '@/types'
 import { useAuth } from '@/contexts/AuthContext'
 import { ScanAudioSelector } from '@/components/resellers/ScanAudioSelector'
 import { useScanAudio } from '@/hooks/useScanAudio'
+import { useBarcodeUsbScanner } from '@/hooks/useBarcodeUsbScanner'
 import { playScanFeedback } from '@/lib/scanAudioFeedback'
 import pb from '@/lib/pocketbase/client'
 
@@ -449,48 +450,16 @@ export default function ResellerDeliveryPage() {
   }, [])
 
   // ---------------------------------------------------------------------
-  // Leitor global (fase capture): lê em qualquer lugar da página, sem foco.
-  // Rajada de teclas <120ms = leitor; Enter encerra. Limpa o valor anterior.
+  // Leitor global (fase capture): capturador padrão do sistema
+  // (useBarcodeUsbScanner, extraído daqui) — lê em qualquer lugar da página, sem
+  // foco; rajada <120ms = leitor; Enter encerra; limpa o valor anterior.
+  // Com o modal da câmera aberto, o leitor global não captura teclas.
   // ---------------------------------------------------------------------
-  useEffect(() => {
-    // Com o modal da câmera aberto, o leitor global não captura teclas (evita leitura dupla)
-    if (cameraOpen) return
-
-    let buffer = ''
-    let lastKeyTime = 0
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      const now = Date.now()
-      const gap = now - lastKeyTime
-      lastKeyTime = now
-
-      if (e.key === 'Enter') {
-        if (buffer.length >= SCAN_MIN_LENGTH) {
-          e.preventDefault()
-          const code = buffer
-          buffer = ''
-          enqueueScan(code)
-        }
-        return
-      }
-      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        // Nova rajada: descarta buffer velho (limpa o valor anterior da leitura)
-        buffer = gap > SCAN_BURST_GAP_MS ? e.key : buffer + e.key
-        const target = e.target as HTMLElement | null
-        if (
-          buffer.length >= 2 &&
-          target &&
-          (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
-        ) {
-          // Evita duplicar a leitura dentro do campo focado
-          e.preventDefault()
-        }
-      }
-    }
-
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [enqueueScan, cameraOpen])
+  useBarcodeUsbScanner(enqueueScan, {
+    enabled: !cameraOpen,
+    minLength: SCAN_MIN_LENGTH,
+    burstGapMs: SCAN_BURST_GAP_MS,
+  })
 
   // ---------------------------------------------------------------------
   // Totais e confirmação da entrega

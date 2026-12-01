@@ -36,6 +36,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { toast } from 'sonner'
 import { ImageLightbox } from '@/components/ImageLightbox'
+import { useBarcodeUsbScanner } from '@/hooks/useBarcodeUsbScanner'
 
 type SettlementPaymentMethod =
   | 'pix'
@@ -357,40 +358,10 @@ export default function ResellerConferencePage() {
     )
   }
 
-  // Captura GLOBAL do leitor físico — igual ao PDV da revendedora (sem clique/foco)
-  useEffect(() => {
-    let buffer = ''
-    let lastKeyTime = 0
-    let firstKeyTime = 0
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null
-      const tag = target?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-      const now = Date.now()
-      if (e.key === 'Enter') {
-        if (buffer.length >= 4 && now - firstKeyTime < 1000) {
-          handleScannedCode(buffer)
-        }
-        buffer = ''
-        firstKeyTime = 0
-        lastKeyTime = 0
-        return
-      }
-      if (e.key.length === 1) {
-        if (now - lastKeyTime > 60) {
-          buffer = e.key
-          firstKeyTime = now
-        } else {
-          buffer += e.key
-        }
-        lastKeyTime = now
-        if (buffer.length > 80) buffer = buffer.slice(-80)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  // Captura GLOBAL do leitor físico — padrão único do sistema (useBarcodeUsbScanner):
+  // lê sem clique/foco, com o campo focado o código chega COMPLETO via callback,
+  // e rajada nova descarta o buffer anterior (nunca acumula leituras).
+  useBarcodeUsbScanner((code) => void handleScannedCode(code))
 
   // Os totais continuam usando stockItems completo. Esta lista é exclusivamente
   // a posse atual que ainda pode ser devolvida ou justificada na conferência.
