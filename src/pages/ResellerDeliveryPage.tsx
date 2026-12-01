@@ -406,6 +406,15 @@ export default function ResellerDeliveryPage() {
           )
         }
         return added
+      } catch (err) {
+        // Qualquer falha não tratada acima (adicionar à maleta, estado, etc.)
+        // NUNCA fica silenciosa: mensagem visível com o código lido + bipe de erro.
+        console.error('Erro ao processar a leitura:', err)
+        setScanAlert(
+          `Erro ao processar a leitura do código "${code}". A peça NÃO foi adicionada — tente novamente.`,
+        )
+        void playScanFeedback(audioModeRef.current, 'notFound', code)
+        return false
       } finally {
         setIsProcessingScan(false)
       }
@@ -724,6 +733,10 @@ export default function ResellerDeliveryPage() {
                 onChange={(e) => setScanInput(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
+                    // O hook global (useBarcodeUsbScanner) já processou o Enter
+                    // do LEITOR (e.defaultPrevented = true): a rajada vem completa
+                    // pelo onScan — o campo não processa de novo (nunca em dobro).
+                    if (e.defaultPrevented) return
                     e.preventDefault()
                     const code = scanInput.trim()
                     if (code) {
