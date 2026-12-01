@@ -25,17 +25,11 @@ const SAMPLE_SPEECH = 'Anel, Solitário Ouro 18k'
 export function ScanAudioSelector({ value, onChange }: ScanAudioSelectorProps) {
   const handleTestSound = async () => {
     // Mesma sequência do retorno real: bipe primeiro, voz depois.
-    try {
-      await playScanFeedback(value, 'ok', SAMPLE_CODE, {
-        nome_produto: 'Solitário Ouro 18k',
-        description: 'Solitário Ouro 18k',
-      } as never)
-    } finally {
-      // "Voz: categoria e nome" fala a amostra com o nome fictício do produto;
-      // "Voz: código de barras" já falou o código dentro de playScanFeedback.
-      if (value === 'voice-name') {
-        await speakText(SAMPLE_SPEECH)
-      }
+    // Sem produto: "apenas bipe" toca só o bipe; "voz: código" fala o código
+    // dentro de playScanFeedback; "voz: categoria e nome" fala a amostra abaixo.
+    await playScanFeedback(value, 'ok', SAMPLE_CODE)
+    if (value === 'voice-name') {
+      await speakText(SAMPLE_SPEECH)
     }
   }
 
