@@ -526,6 +526,7 @@ export const DeliveryConsignmentTermModal: React.FC<DeliveryConsignmentTermModal
                 <p className="font-semibold uppercase tracking-wide text-[#7A5C2E] text-[10px] mb-1">
                   Divisões por bloco
                 </p>
+
                 <p>
                   {blockDivisions
                     .map((b) => `Bloco ${b.seq} (${b.pieces} peça${b.pieces === 1 ? '' : 's'})`)

@@ -8,6 +8,7 @@ import {
   Search,
   Plus,
   FileText,
+  ClipboardList,
   DollarSign,
   Package,
   ArrowLeft,
@@ -44,6 +45,7 @@ import { Label } from '@/components/ui/label'
 import { Card, CardHeader, CardTitle, CardContent, CardDescription } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { DeliveryConsignmentTermModal } from '@/components/DeliveryConsignmentTermModal'
+import { PickingListModal } from '@/components/PickingListModal'
 import { ImageLightbox } from '@/components/ImageLightbox'
 import { ResellerFinancialContent } from '@/pages/ResellerFinancial'
 import { ResellerReturnsIssuesContent } from '@/pages/ResellerReturnsAndIssues'
@@ -89,6 +91,8 @@ export default function ResellersUnifiedPage() {
 
   // Termo de Recebimento de Maleta (romaneio): entrega selecionada para o modal de termo
   const [termDelivery, setTermDelivery] = useState<ResellerDelivery | null>(null)
+  // Lista de Separação (impressão à parte do Termo, com separadores de bloco)
+  const [pickingDelivery, setPickingDelivery] = useState<ResellerDelivery | null>(null)
 
   // Returns / Devoluções & Conferência State
   // (v0.0.172: o modal antigo de conferência foi removido — o fluxo completo vive
@@ -668,15 +672,26 @@ export default function ResellersUnifiedPage() {
                         {del.total_items_count === 1 ? '' : 's'}
                       </p>
                     </div>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setTermDelivery(del)}
-                      className="shrink-0 text-xs border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8] flex items-center gap-1.5"
-                    >
-                      <FileText className="h-3.5 w-3.5" />
-                      Termo de Recebimento
-                    </Button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setPickingDelivery(del)}
+                        className="text-xs border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8] flex items-center gap-1.5"
+                      >
+                        <ClipboardList className="h-3.5 w-3.5" />
+                        Lista de Separação
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setTermDelivery(del)}
+                        className="text-xs border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8] flex items-center gap-1.5"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        Termo
+                      </Button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1011,6 +1026,13 @@ export default function ResellersUnifiedPage() {
         delivery={termDelivery}
         isOpen={termDelivery !== null}
         onClose={() => setTermDelivery(null)}
+      />
+
+      {/* MODAL: LISTA DE SEPARAÇÃO (impressão à parte, com separadores de bloco) */}
+      <PickingListModal
+        delivery={pickingDelivery}
+        isOpen={pickingDelivery !== null}
+        onClose={() => setPickingDelivery(null)}
       />
 
       {/* Lightbox de fotos dos produtos (visualização em tela cheia com navegação) */}
