@@ -46,7 +46,6 @@ import { Product } from '@/types'
  *   entrega oficial.
  */
 
-const SCAN_BURST_GAP_MS = 120
 const SCAN_MIN_LENGTH = 3
 
 interface ConferenceModalProps {
@@ -199,13 +198,8 @@ export function ConferenceModal({ open, onClose, resellerId, draftItems }: Confe
   }, [])
 
   // Leitor físico (USB) ATIVO também dentro do modal — capturador padrão do sistema
-  // (useBarcodeUsbScanner): lê sem foco, com o campo focado o código chega COMPLETO
-  // via callback e rajada nova descarta o buffer anterior.
-  useBarcodeUsbScanner(enqueueScan, {
-    enabled: open,
-    minLength: SCAN_MIN_LENGTH,
-    burstGapMs: SCAN_BURST_GAP_MS,
-  })
+  // (useBarcodeUsbScanner): lê sem foco; a leitura preenche o campo com o código completo.
+  useBarcodeUsbScanner(enqueueScan, { enabled: open, minLength: SCAN_MIN_LENGTH })
 
   // ---------------------------------------------------------------------
   // Devolver / remover

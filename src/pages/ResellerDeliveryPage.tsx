@@ -59,7 +59,6 @@ import pb from '@/lib/pocketbase/client'
  *   e impresso no Termo de Recebimento.
  */
 
-const SCAN_BURST_GAP_MS = 120 // teclas do leitor chegam em rajada (<120ms entre elas)
 const SCAN_MIN_LENGTH = 3
 
 function isSameBasketProduct(a: Product, b: Product): boolean {
@@ -452,14 +451,10 @@ export default function ResellerDeliveryPage() {
   // ---------------------------------------------------------------------
   // Leitor global (fase capture): capturador padrão do sistema
   // (useBarcodeUsbScanner, extraído daqui) — lê em qualquer lugar da página, sem
-  // foco; rajada <120ms = leitor; Enter encerra; limpa o valor anterior.
+  // foco; rajada <250ms = leitor; Enter encerra; limpa o valor anterior.
   // Com o modal da câmera aberto, o leitor global não captura teclas.
   // ---------------------------------------------------------------------
-  useBarcodeUsbScanner(enqueueScan, {
-    enabled: !cameraOpen,
-    minLength: SCAN_MIN_LENGTH,
-    burstGapMs: SCAN_BURST_GAP_MS,
-  })
+  useBarcodeUsbScanner(enqueueScan, { enabled: !cameraOpen, minLength: SCAN_MIN_LENGTH })
 
   // ---------------------------------------------------------------------
   // Totais e confirmação da entrega

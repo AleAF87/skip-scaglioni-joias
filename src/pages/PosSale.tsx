@@ -71,7 +71,6 @@ import {
   FileText,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { useBarcodeUsbScanner } from '@/hooks/useBarcodeUsbScanner'
 
 const LEAVE_CONFIRMATION_TEXT = 'deseja realmente sair da página e perder toda a lista'
 
@@ -745,8 +744,8 @@ export default function PosSale() {
       e.preventDefault()
       const q = barcodeOrSearch.trim()
       if (!q) return
-      // Leitura/manual: limpa o campo ANTES de processar — a próxima leitura chega
-      // num campo vazio (nunca com o valor antigo).
+      // Limpa o campo ANTES de processar: a próxima leitura chega num campo vazio
+      // (nunca com o valor antigo acumulado).
       setBarcodeOrSearch('')
 
       // 1. Tenta resolver via endpoint resolveBarcode (lida com formato "número variação" e código isolado)
@@ -818,118 +817,6 @@ export default function PosSale() {
       }
     }
   }
-
-  // ============================================================
-  // Leitor físico de código de barras — captura global da página
-  // ============================================================
-  // O leitor físico digita o código como um teclado (rajada rápida terminando em
-  // Enter) e o vendedor muitas vezes esquece de clicar no campo. A captura global
-  // é o padrão do sistema (useBarcodeUsbScanner): lê SEM depender de foco no
-  // campo, sempre — inclusive após limpar o campo pelo "x".
-  //
-  // Fila serial de 1 slot (isGlobalScanBusyRef + pendingScanRef): enquanto uma
-  // leitura está sendo processada (resolveBarcode é async), a rajada seguinte não
-  // é descartada — fica na fila e é processada ao terminar (nunca perder bipe).
-  const isGlobalScanBusyRef = useRef(false)
-  const pendingScanRef = useRef<string | null>(null)
-
-  const runProcessScannedCode = async (code: string) => {
-    // Leitura nova SUBSTITUI o valor anterior do campo desde já: o campo chega
-    // limpo para a próxima leitura (o texto lido não fica acumulado).
-    setBarcodeOrSearch('')
-    isGlobalScanBusyRef.current = true
-    try {
-      // Caminho preferencial: resolveBarcode (lida com "número + variação" e ambiguidade)
-      try {
-        const resolved = await productService.resolveBarcode(code)
-        if (resolved && resolved.matched && resolved.product) {
-          const resolvedProd = {
-            ...(products.find((p) => p.id === resolved.product!.id) || {}),
-            ...(resolved.product as Product),
-          }
-          const varBadge = getProductVariationBadge(resolvedProd)
-          const varSuffix = varBadge ? ' ' + varBadge : ''
-          if (getProductAvailableStock(resolvedProd) > 0) {
-            addToCart(resolvedProd)
-            toast.success(`Joia adicionada: ${resolvedProd.code}${varSuffix}`)
-            return
-          } else {
-            toast.error(`Produto sem estoque disponível: ${resolvedProd.code}${varSuffix}`)
-            return
-          }
-        } else if (resolved && resolved.ambiguous && (resolved.variations?.length ?? 0) > 0) {
-          const readableVariations = (resolved.variations || [])
-            .map((v: any) => {
-              const rawAttrs = (v as any).attributes
-              const attrLabel = rawAttrs ? formatVariationAttributeLabel(rawAttrs) : ''
-              return attrLabel || v.variacao || '(sem variação)'
-            })
-            .join(', ')
-          toast.info(
-            `O código possui múltiplas variações (${readableVariations}). Selecione na lista ou informe a variação.`,
-          )
-          return
-        }
-      } catch {
-        // Fallback para casamento local
-      }
-
-      // Casamento exato local (numérico sem zeros à esquerda, SKU normalizado)
-      const exactMatches = products.filter(
-        (p) => isExactCodeMatch(p, code) && getProductAvailableStock(p) > 0,
-      )
-      if (exactMatches.length === 1) {
-        addToCart(exactMatches[0])
-        toast.success(
-          `Joia adicionada: ${exactMatches[0].code || exactMatches[0].sku_novo || exactMatches[0].sku_scaglioni}`,
-        )
-        return
-      }
-      if (exactMatches.length > 1) {
-        toast.info('Mais de um produto encontrado com este código. Selecione na lista.')
-        return
-      }
-
-      // Último recurso: se a digitação filtrou exatamente 1 produto, adiciona
-      if (filteredProducts.length === 1) {
-        addToCart(filteredProducts[0])
-        toast.success(`Joia adicionada: ${filteredProducts[0].code}`)
-        return
-      }
-
-      toast.info('Nenhuma joia encontrada com esse código de barras.')
-    } finally {
-      isGlobalScanBusyRef.current = false
-    }
-  }
-
-  // Leitor físico: capturador global padrão do sistema (useBarcodeUsbScanner),
-  // extraído da maleta. Lê sem foco no campo; com o campo focado, intercepta a
-  // rajada e o código chega COMPLETO via callback (nunca preso no 1º dígito).
-  // onScan estável (wrapper em ref) → listener montado UMA vez por página.
-  const processScannedCodeRef = useRef<(code: string) => void>(() => undefined)
-  processScannedCodeRef.current = (code: string) => {
-    // Fila serial de 1 slot: leitura durante processamento pendente não se perde.
-    if (isGlobalScanBusyRef.current) {
-      pendingScanRef.current = code
-      return
-    }
-    void runProcessScannedCode(code).finally(() => {
-      isGlobalScanBusyRef.current = false
-      const next = pendingScanRef.current
-      pendingScanRef.current = null
-      if (next) processScannedCodeRef.current(next)
-    })
-  }
-
-  useBarcodeUsbScanner(
-    useCallback((code: string) => processScannedCodeRef.current(code), []),
-    { enabled: !scannerOpen },
-  )
-
-  // (Rearme automático de foco REMOVIDO — o leitor global lê sem foco no campo;
-  // o mecanismo antigo brigava com o botão "x" de limpar o campo e roubava o foco
-  // de outros inputs logo após qualquer leitura.)
 
   // Save as Pending Sale / Reserva
   const handleSavePending = async () => {

@@ -613,7 +613,6 @@ export default function LabelGenerationPage() {
   const handleScan = useCallback(async (barcode: string): Promise<boolean> => {
     const code = barcode.trim()
     if (!code) return true
-    // APAGA o que estava e preenche o novo valor capturado (nunca acumular).
     setSearch(code)
     try {
       const res = await productService.resolveBarcode(code)
@@ -653,8 +652,7 @@ export default function LabelGenerationPage() {
   }, [])
 
   // Leitor físico (USB): capturador global padrão do sistema (useBarcodeUsbScanner) —
-  // lê INDEPENDENTE de o campo estar selecionado, substitui o valor anterior da busca
-  // pelo código novo completo e resolve (mesma rota do Enter no campo).
+  // lê sem clicar no campo de busca; a leitura preenche o campo com o código completo.
   useBarcodeUsbScanner(
     (code) => {
       setSearch(code)

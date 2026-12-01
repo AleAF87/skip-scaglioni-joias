@@ -359,10 +359,7 @@ export default function ResellerConferencePage() {
   }
 
   // Captura GLOBAL do leitor físico — padrão único do sistema (useBarcodeUsbScanner):
-  // lê sem clique/foco (inclusive após limpar o campo pelo "x"), com o campo focado
-  // o código chega COMPLETO via callback, e rajada nova descarta o buffer anterior
-  // (nunca só o primeiro dígito). A leitura nova SUBSTITUI o valor anterior do
-  // campo de busca.
+  // lê sem clique/foco; a leitura preenche o campo com o código completo e processa.
   useBarcodeUsbScanner((code) => {
     setSearchText(code)
     void handleScannedCode(code)

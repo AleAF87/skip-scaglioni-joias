@@ -307,9 +307,8 @@ export default function ProductLookupPage() {
   )
 
   // Leitor físico (USB): capturador global padrão do sistema (useBarcodeUsbScanner) —
-  // lê SEM clicar no campo, com o campo focado o código chega COMPLETO via callback
-  // e rajada nova descarta o buffer anterior (nunca preso no primeiro dígito).
-  // Com o leitor de câmera aberto, o capturador USB não intercepta teclas.
+  // lê sem clicar no campo de busca. Com o leitor de câmera aberto, o capturador
+  // USB não intercepta teclas.
   useBarcodeUsbScanner(handleCode, { enabled: !scannerOpen })
 
   const displayName =
