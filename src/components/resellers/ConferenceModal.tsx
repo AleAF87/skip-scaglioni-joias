@@ -29,6 +29,7 @@ import { productService } from '@/services/productService'
 import { conferenceService, ConferenceEntry } from '@/services/conferenceService'
 import { getFileUrl, getProductDisplayPhoto } from '@/lib/formatters'
 import { isExactCodeMatch, matchesProductQuery } from '@/lib/barcodeSearch'
+import { useBarcodeUsbScanner } from '@/hooks/useBarcodeUsbScanner'
 import { getProductFullName } from '@/types/labelContent'
 import { DraftBasketItem } from '@/services/deliveryDraftService'
 import { Product } from '@/types'
@@ -194,42 +195,14 @@ export function ConferenceModal({ open, onClose, resellerId, draftItems }: Confe
     })
   }, [])
 
-  // Leitor global ATIVO também dentro do modal (modal aberto)
-  useEffect(() => {
-    if (!open) return
-    let buffer = ''
-    let lastKeyTime = 0
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      const now = Date.now()
-      const gap = now - lastKeyTime
-      lastKeyTime = now
-
-      if (e.key === 'Enter') {
-        if (buffer.length >= SCAN_MIN_LENGTH) {
-          e.preventDefault()
-          const code = buffer
-          buffer = ''
-          enqueueScan(code)
-        }
-        return
-      }
-      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        buffer = gap > SCAN_BURST_GAP_MS ? e.key : buffer + e.key
-        const target = e.target as HTMLElement | null
-        if (
-          buffer.length >= 2 &&
-          target &&
-          (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
-        ) {
-          e.preventDefault()
-        }
-      }
-    }
-
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [open, enqueueScan])
+  // Leitor físico (USB) ATIVO também dentro do modal — capturador padrão do sistema
+  // (useBarcodeUsbScanner): lê sem foco, com o campo focado o código chega COMPLETO
+  // via callback e rajada nova descarta o buffer anterior.
+  useBarcodeUsbScanner(enqueueScan, {
+    enabled: open,
+    minLength: SCAN_MIN_LENGTH,
+    burstGapMs: SCAN_BURST_GAP_MS,
+  })
 
   // ---------------------------------------------------------------------
   // Devolver / remover

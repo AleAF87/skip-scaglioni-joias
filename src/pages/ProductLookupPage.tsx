@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ScanBarcode,
   RefreshCw,
@@ -18,6 +18,7 @@ import { formatCurrency } from '@/lib/formatters'
 
 import { resellerStockService } from '@/services/resellerStockService'
 import { BarcodeScannerModal } from '@/components/pos/BarcodeScannerModal'
+import { useBarcodeUsbScanner } from '@/hooks/useBarcodeUsbScanner'
 import type { Product } from '@/types'
 
 // Página 100% de CONSULTA: nenhuma leitura movimenta estoque.
@@ -304,37 +305,11 @@ export default function ProductLookupPage() {
     [applyResolved, resetResult, resolveCode],
   )
 
-  // Leitor USB: acumula caracteres digitados rapidamente em qualquer ponto da página
-  const usbBufferRef = useRef('')
-  const usbTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null
-      const tag = target?.tagName?.toUpperCase()
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-      if (e.key === 'Enter') {
-        const code = usbBufferRef.current.trim()
-        usbBufferRef.current = ''
-        if (code.length >= 3) {
-          e.preventDefault()
-          handleCode(code)
-        }
-        return
-      }
-      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        usbBufferRef.current += e.key
-        if (usbTimerRef.current) clearTimeout(usbTimerRef.current)
-        usbTimerRef.current = setTimeout(() => {
-          usbBufferRef.current = ''
-        }, 120)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('keydown', onKeyDown)
-      if (usbTimerRef.current) clearTimeout(usbTimerRef.current)
-    }
-  }, [handleCode])
+  // Leitor físico (USB): capturador global padrão do sistema (useBarcodeUsbScanner) —
+  // lê SEM clicar no campo, com o campo focado o código chega COMPLETO via callback
+  // e rajada nova descarta o buffer anterior. Com o leitor de câmera aberto, o
+  // capturador USB não intercepta teclas.
+  useBarcodeUsbScanner(handleCode, { enabled: !scannerOpen })
 
   const displayName =
     resellerProduct?.nome_produto ||

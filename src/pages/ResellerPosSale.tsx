@@ -362,10 +362,18 @@ export default function ResellerPosSale() {
   // Leitor físico (USB): capturador global padrão do sistema — lê sem clicar no
   // campo. Limpa o valor anterior e lança o código novo completo no campo de busca
   // (feedback visual) e no carrinho; comportamento idêntico ao Enter no campo.
+  // O retorno requiresDuplicateConfirmation do handleScanCode (produto já no
+  // carrinho) nunca vem por leitura física (só via câmera); a resposta aqui é
+  // boolean: false = bip de erro/toast do próprio handleScanCode.
   useBarcodeUsbScanner(
     (code) => {
       setSearchFilter(code)
-      void handleScanCode(code)
+      void Promise.resolve(handleScanCode(code)).then((result) => {
+        if (result && typeof result === 'object' && result.requiresDuplicateConfirmation) {
+          // Leitor físico nunca pergunta: inclui direto (igual ao Enter no campo).
+          void handleScanCode(code, { forceDuplicate: true })
+        }
+      })
       setSearchFilter('')
     },
     { enabled: !scannerOpen },
