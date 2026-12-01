@@ -12,6 +12,7 @@ import {
 import { valorPorExtenso } from '@/lib/numberToWords'
 import { companySettingsService } from '@/services/companySettingsService'
 import { compressSignatureDataUrl } from '@/lib/signatureCompression'
+import { getDeliveryBlocksSnapshot } from '@/lib/blocksSnapshot'
 import { LOGO_ICON_URL } from '@/constants/branding'
 import pb from '@/lib/pocketbase/client'
 
@@ -213,6 +214,17 @@ export const DeliveryConsignmentTermModal: React.FC<DeliveryConsignmentTermModal
   }, [items])
 
   const reseller = delivery?.expand?.reseller
+
+  // Divisões de bloco a partir do retrato gravado na maleta (maletas antigas,
+  // sem blocks_snapshot, imprimem como antes — retrocompatível).
+  const blockDivisions = useMemo(
+    () =>
+      getDeliveryBlocksSnapshot(delivery).map((b) => ({
+        seq: b.seq,
+        pieces: b.piece_ids.length,
+      })),
+    [delivery],
+  )
 
   const handleSave = async () => {
     if (!delivery || saving) return
@@ -507,6 +519,20 @@ export const DeliveryConsignmentTermModal: React.FC<DeliveryConsignmentTermModal
                 {termText}
               </div>
             </div>
+
+            {/* Divisões por bloco (retrato gravado na maleta; maletas antigas não têm e imprimem sem isto) */}
+            {blockDivisions.length > 0 && (
+              <div className="mt-4 print:mt-3 text-[11.5px] break-inside-avoid border border-[#E5DFD5] rounded-lg bg-[#FDFBF7] p-3">
+                <p className="font-semibold uppercase tracking-wide text-[#7A5C2E] text-[10px] mb-1">
+                  Divisões por bloco
+                </p>
+                <p>
+                  {blockDivisions
+                    .map((b) => `Bloco ${b.seq} (${b.pieces} peça${b.pieces === 1 ? '' : 's'})`)
+                    .join(' • ')}
+                </p>
+              </div>
+            )}
 
             {/* Rodapé: totais */}
             <div className="mt-5 print:mt-4 grid grid-cols-1 gap-1 text-[12px] break-inside-avoid bg-[#FDFBF7] p-3 rounded-lg border border-[#E5DFD5]">

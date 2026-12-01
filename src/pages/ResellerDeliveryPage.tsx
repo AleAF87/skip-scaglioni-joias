@@ -27,6 +27,7 @@ import {
   DeliveryBlocksState,
   locateBlockForItem,
 } from '@/services/deliveryBlocksService'
+import { buildDeliveryBlocksSnapshotFromRecords } from '@/lib/blocksSnapshot'
 import { deliveryDraftService, DraftBasketItem } from '@/services/deliveryDraftService'
 import { ConferenceModal } from '@/components/resellers/ConferenceModal'
 import { BarcodeScannerModal } from '@/components/pos/BarcodeScannerModal'
@@ -40,11 +41,7 @@ import { useAuth } from '@/contexts/AuthContext'
 import { ScanAudioSelector } from '@/components/resellers/ScanAudioSelector'
 import { useScanAudio } from '@/hooks/useScanAudio'
 import { playScanFeedback } from '@/lib/scanAudioFeedback'
-import {
-  buildDeliveryBlocksSnapshot,
-  DELIVERY_BLOCKS_SNAPSHOT_FIELD,
-  getDeliveryBlocksSnapshot,
-} from '@/lib/blocksSnapshot'
+import pb from '@/lib/pocketbase/client'
 
 /**
  * Montagem da Maleta (página dedicada /revendedoras/entrega?reseller=<id>).
@@ -81,6 +78,11 @@ function productPhotoUrls(p: Product): string[] {
  */
 function blockDividerLabel(blockIndex: number, pieces: number): string {
   return `Bloco ${blockIndex + 1} — ${pieces} peça${pieces === 1 ? '' : 's'}`
+}
+
+/** Soma das peças dos blocos já fechados. */
+function countClosedBlockPieces(state: DeliveryBlocksState): number {
+  return state.closedBlocks.reduce((acc, n) => acc + n, 0)
 }
 
 export default function ResellerDeliveryPage() {
@@ -342,7 +344,7 @@ export default function ResellerDeliveryPage() {
                   .map((v) => v.variacao)
                   .join(', ')}). Leia o código completo da variação.`,
             )
-            void playScanFeedback(audioModeRef.current, 'error', code)
+            void playScanFeedback(audioModeRef.current, 'notFound', code)
             soundPlayed = true
             return false
           }
@@ -354,7 +356,7 @@ export default function ResellerDeliveryPage() {
           setScanAlert(
             `Erro ao consultar o código "${code}" no servidor. A peça NÃO foi adicionada — tente novamente.`,
           )
-          void playScanFeedback(audioModeRef.current, 'error', code)
+          void playScanFeedback(audioModeRef.current, 'failed', code)
           soundPlayed = true
           return false
         }
@@ -370,14 +372,14 @@ export default function ResellerDeliveryPage() {
             setScanAlert(
               `Erro ao consultar o código "${code}" no servidor. A peça NÃO foi adicionada — tente novamente.`,
             )
-            void playScanFeedback(audioModeRef.current, 'error', code)
+            void playScanFeedback(audioModeRef.current, 'failed', code)
             soundPlayed = true
             return false
           }
         }
         if (!found) {
           setScanAlert(`Código "${code}" não encontrado no cadastro de produtos.`)
-          void playScanFeedback(audioModeRef.current, 'error', code)
+          void playScanFeedback(audioModeRef.current, 'notFound', code)
           soundPlayed = true
           return false
         }
@@ -389,14 +391,19 @@ export default function ResellerDeliveryPage() {
           setScanAlert(
             `O código "${found.code}" possui variações. Leia o código completo da variação (ex.: "${found.code} Aro 16").`,
           )
-          void playScanFeedback(audioModeRef.current, 'error', code)
+          void playScanFeedback(audioModeRef.current, 'failed', code)
           soundPlayed = true
           return false
         }
         const added = await addProductToBasket(found, targetBlockRef.current)
         setTargetBlockIndex(null)
         if (!soundPlayed) {
-          void playScanFeedback(audioModeRef.current, added ? 'ok' : 'error', code, found)
+          void playScanFeedback(
+            audioModeRef.current,
+            added ? 'ok' : 'failed',
+            code,
+            added ? found : undefined,
+          )
         }
         return added
       } finally {
@@ -405,6 +412,13 @@ export default function ResellerDeliveryPage() {
     },
     [availableProducts, addProductToBasket],
   )
+
+  // Marca o bloco-alvo da próxima leitura (USB, câmera ou digitação):
+  // o cartão do bloco no quadro de totais é clicável e a peça lida a seguir
+  // entra naquele bloco (ver addProductToBasket / processScan).
+  const handleBlockCardClick = useCallback((blockIndex: number) => {
+    setTargetBlockIndex((current) => (current === blockIndex ? null : blockIndex))
+  }, [])
 
   // Fila de 1 slot: leitura durante consulta pendente não se perde
   const processScanRef = useRef(processScan)
@@ -497,7 +511,8 @@ export default function ResellerDeliveryPage() {
     try {
       // Retrato dos blocos (seq + IDs das peças) gravado NA maleta cadastrada,
       // antes de os registros de bloco serem apagados na confirmação.
-      const blocksSnapshot = buildDeliveryBlocksSnapshot(blocksState)
+      const blockRecords = await deliveryBlocksService.listRecords(resellerId)
+      const blocksSnapshot = buildDeliveryBlocksSnapshotFromRecords(blockRecords)
       const delivery = await resellerStockService.createDelivery({
         reseller_id: resellerId,
         items: draftItems.map((it) => ({
@@ -507,11 +522,12 @@ export default function ResellerDeliveryPage() {
         })),
         notes: deliveryNotes.trim() || undefined,
       })
-      if (delivery?.id && blocksSnapshot.length > 0) {
+      const deliveryId = delivery?.delivery_id
+      if (deliveryId && blocksSnapshot.length > 0) {
         try {
           await pb
             .collection('reseller_deliveries')
-            .update(delivery.id, { blocks_snapshot: blocksSnapshot })
+            .update(deliveryId, { blocks_snapshot: blocksSnapshot })
         } catch (err) {
           console.error('Erro ao gravar o retrato dos blocos na maleta:', err)
           toast.error('Entrega confirmada, mas o retrato dos blocos não ficou gravado na maleta.')
@@ -630,9 +646,21 @@ export default function ResellerDeliveryPage() {
               blocksState.closedBlocks.map((pieces, idx) => (
                 <td
                   key={`qty-${idx}-${pieces}`}
-                  className="px-3 py-1 text-center text-[#2D2A26] border-t border-[#C6A664]/40 whitespace-nowrap"
+                  className="p-0 border-t border-[#C6A664]/40 whitespace-nowrap"
                 >
-                  <strong>{pieces}</strong> peça(s)
+                  <button
+                    type="button"
+                    onClick={() => handleBlockCardClick(idx)}
+                    aria-pressed={targetBlockIndex === idx}
+                    aria-label={`Ler próximas peças no bloco ${idx + 1} (${pieces} peça(s))`}
+                    className={`w-full h-full px-3 py-1 text-center text-[#2D2A26] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7A5C2E] ${
+                      targetBlockIndex === idx
+                        ? 'bg-[#7A5C2E] text-white font-bold'
+                        : 'hover:bg-[#F3EAD8]'
+                    }`}
+                  >
+                    <strong>{pieces}</strong> peça(s)
+                  </button>
                 </td>
               ))
             ) : (
@@ -825,7 +853,7 @@ export default function ResellerDeliveryPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => void addProductToBasket(prod)}
+                      onClick={() => void addProductToBasket(prod, targetBlockRef.current)}
                       className="text-xs border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8] h-8 px-2.5 shrink-0"
                     >
                       Adicionar

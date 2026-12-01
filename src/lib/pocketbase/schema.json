@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-29T11:50:08.245Z",
+  "generatedAt": "2026-12-01T00:55:30.756Z",
   "collections": [
     {
       "name": "users",
@@ -1399,6 +1399,12 @@
         {
           "name": "term_text",
           "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "blocks_snapshot",
+          "type": "json",
           "required": false,
           "system": false
         }
