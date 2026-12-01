@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-01T16:37:17.277Z",
+  "generatedAt": "2026-12-01T17:39:03.465Z",
   "collections": [
     {
       "name": "users",
@@ -2867,7 +2867,7 @@
         {
           "name": "pieces",
           "type": "number",
-          "required": true,
+          "required": false,
           "system": false
         },
         {
@@ -2883,6 +2883,12 @@
           "required": false,
           "system": false,
           "autodateTriggers": ["onCreate", "onUpdate"]
+        },
+        {
+          "name": "piece_ids",
+          "type": "json",
+          "required": false,
+          "system": false
         }
       ],
       "indexes": []
