@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
 /**
  * Capturador global de leitor USB de código de barras — padrão único do sistema.
@@ -16,6 +16,10 @@ import { useEffect } from 'react'
  * - modais: o capturador segue ATIVO (leitura fora de campo de texto); digitação
  *   humana em campo de texto dentro de modal nunca alimenta o buffer.
  *
+ * O listener NUNCA é remontado entre renders: onScan fica em ref (latest-ref) —
+ * só `enabled`/`minLength`/`burstGapMs` mudando remonta. O callback passado pode
+ * ser uma função inline qualquer sem quebrar a rajada.
+ *
  * Instrumentação: cada evento relevante registra console.log com prefixo
  * [scanner] — tecla recebida, início/fim de rajada, código montado, callback
  * chamado e estado do listener (montado/desmontado).
@@ -29,6 +33,10 @@ export function useBarcodeUsbScanner(
   const enabled = options?.enabled ?? true
   const minLength = options?.minLength ?? 3
   const burstGapMs = options?.burstGapMs ?? 120
+
+  // latest-ref: o handler mais recente é sempre o chamado, sem remontar o listener
+  const onScanRef = useRef(onScan)
+  onScanRef.current = onScan
 
   useEffect(() => {
     if (!enabled) {
@@ -58,8 +66,6 @@ export function useBarcodeUsbScanner(
         return
       }
 
-      const startOfBurst = !burstActive
-
       if (e.key === 'Enter') {
         // Enter chega dentro da rajada (leitor) → finaliza o código montado
         if (buffer.length >= minLength) {
@@ -70,7 +76,7 @@ export function useBarcodeUsbScanner(
           console.log(
             `${SCANNER_LOG} código montado: "${code}" → chamando callback (campo focado: ${isTextField})`,
           )
-          void onScan(code)
+          void onScanRef.current(code)
         } else {
           // Enter humano (sem rajada antes): deixa o comportamento nativo do campo
           burstActive = false
@@ -111,5 +117,5 @@ export function useBarcodeUsbScanner(
       window.removeEventListener('keydown', onKeyDown, true)
       console.log(`${SCANNER_LOG} listener global DESMONTADO (página/estado mudou)`)
     }
-  }, [onScan, enabled, minLength, burstGapMs])
+  }, [enabled, minLength, burstGapMs])
 }

@@ -90,8 +90,6 @@ export default function PosSale() {
   // Cart state
   const [cart, setCart] = useState<PosCartItem[]>([])
   const [scannerOpen, setScannerOpen] = useState(false)
-  const [isScannerArmed, setIsScannerArmed] = useState(true)
-  const [isGlobalScanBusy, setIsGlobalScanBusy] = useState(false)
   const [products, setProducts] = useState<Product[]>([])
   const [customers, setCustomers] = useState<Customer[]>([])
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('')
@@ -532,7 +530,6 @@ export default function PosSale() {
     })
 
     setBarcodeOrSearch('')
-    barcodeInputRef.current?.focus()
   }
 
   const updateCartQty = (cartItemKey: string, newQty: number) => {
@@ -748,9 +745,9 @@ export default function PosSale() {
       e.preventDefault()
       const q = barcodeOrSearch.trim()
       if (!q) return
-
-      // Qualquer leitura (manual ou bipeada) desarma o indicador até o campo ser rearmado
-      setIsScannerArmed(false)
+      // Leitura/manual: limpa o campo ANTES de processar — a próxima leitura chega
+      // num campo vazio (nunca com o valor antigo).
+      setBarcodeOrSearch('')
 
       // 1. Tenta resolver via endpoint resolveBarcode (lida com formato "número variação" e código isolado)
       try {
@@ -827,140 +824,114 @@ export default function PosSale() {
   // ============================================================
   // O leitor físico digita o código como um teclado (rajada rápida terminando em
   // Enter) e o vendedor muitas vezes esquece de clicar no campo. A captura global
-  // agora é o padrão do sistema (useBarcodeUsbScanner), declarada logo abaixo de
-  // processScannedCode.
+  // é o padrão do sistema (useBarcodeUsbScanner): lê SEM depender de foco no
+  // campo, sempre — inclusive após limpar o campo pelo "x".
+  //
+  // Fila serial de 1 slot (isGlobalScanBusyRef + pendingScanRef): enquanto uma
+  // leitura está sendo processada (resolveBarcode é async), a rajada seguinte não
+  // é descartada — fica na fila e é processada ao terminar (nunca perder bipe).
   const isGlobalScanBusyRef = useRef(false)
+  const pendingScanRef = useRef<string | null>(null)
 
-  const processScannedCode = useCallback(
-    async (rawCode: string) => {
-      const code = rawCode.trim()
-      if (!code) return
-      if (isGlobalScanBusyRef.current) return
-      isGlobalScanBusyRef.current = true
-      setIsGlobalScanBusy(true)
+  const runProcessScannedCode = async (code: string) => {
+    // Leitura nova SUBSTITUI o valor anterior do campo desde já: o campo chega
+    // limpo para a próxima leitura (o texto lido não fica acumulado).
+    setBarcodeOrSearch('')
+    isGlobalScanBusyRef.current = true
+    setIsGlobalScanBusy(true)
+    try {
+      // Caminho preferencial: resolveBarcode (lida com "número + variação" e ambiguidade)
       try {
-        // Caminho preferencial: resolveBarcode (lida com "número + variação" e ambiguidade)
-        try {
-          const resolved = await productService.resolveBarcode(code)
-          if (resolved && resolved.matched && resolved.product) {
-            const resolvedProd = {
-              ...(products.find((p) => p.id === resolved.product!.id) || {}),
-              ...(resolved.product as Product),
-            }
-            const varBadge = getProductVariationBadge(resolvedProd)
-            const varSuffix = varBadge ? ' ' + varBadge : ''
-            if (getProductAvailableStock(resolvedProd) > 0) {
-              addToCart(resolvedProd)
-              toast.success(`Joia adicionada: ${resolvedProd.code}${varSuffix}`)
-              return
-            } else {
-              toast.error(`Produto sem estoque disponível: ${resolvedProd.code}${varSuffix}`)
-              return
-            }
-          } else if (resolved && resolved.ambiguous && (resolved.variations?.length ?? 0) > 0) {
-            const readableVariations = (resolved.variations || [])
-              .map((v: any) => {
-                const rawAttrs = (v as any).attributes
-                const attrLabel = rawAttrs ? formatVariationAttributeLabel(rawAttrs) : ''
-                return attrLabel || v.variacao || '(sem variação)'
-              })
-              .join(', ')
-            toast.info(
-              `O código possui múltiplas variações (${readableVariations}). Selecione na lista ou informe a variação.`,
-            )
+        const resolved = await productService.resolveBarcode(code)
+        if (resolved && resolved.matched && resolved.product) {
+          const resolvedProd = {
+            ...(products.find((p) => p.id === resolved.product!.id) || {}),
+            ...(resolved.product as Product),
+          }
+          const varBadge = getProductVariationBadge(resolvedProd)
+          const varSuffix = varBadge ? ' ' + varBadge : ''
+          if (getProductAvailableStock(resolvedProd) > 0) {
+            addToCart(resolvedProd)
+            toast.success(`Joia adicionada: ${resolvedProd.code}${varSuffix}`)
+            return
+          } else {
+            toast.error(`Produto sem estoque disponível: ${resolvedProd.code}${varSuffix}`)
             return
           }
-        } catch {
-          // Fallback para casamento local
-        }
-
-        // Casamento exato local (numérico sem zeros à esquerda, SKU normalizado)
-        const exactMatches = products.filter(
-          (p) => isExactCodeMatch(p, code) && getProductAvailableStock(p) > 0,
-        )
-        if (exactMatches.length === 1) {
-          addToCart(exactMatches[0])
-          toast.success(
-            `Joia adicionada: ${exactMatches[0].code || exactMatches[0].sku_novo || exactMatches[0].sku_scaglioni}`,
+        } else if (resolved && resolved.ambiguous && (resolved.variations?.length ?? 0) > 0) {
+          const readableVariations = (resolved.variations || [])
+            .map((v: any) => {
+              const rawAttrs = (v as any).attributes
+              const attrLabel = rawAttrs ? formatVariationAttributeLabel(rawAttrs) : ''
+              return attrLabel || v.variacao || '(sem variação)'
+            })
+            .join(', ')
+          toast.info(
+            `O código possui múltiplas variações (${readableVariations}). Selecione na lista ou informe a variação.`,
           )
           return
         }
-        if (exactMatches.length > 1) {
-          toast.info('Mais de um produto encontrado com este código. Selecione na lista.')
-          return
-        }
-
-        // Último recurso: se a digitação filtrou exatamente 1 produto, adiciona
-        if (filteredProducts.length === 1) {
-          addToCart(filteredProducts[0])
-          toast.success(`Joia adicionada: ${filteredProducts[0].code}`)
-          return
-        }
-
-        setBarcodeOrSearch('')
-        toast.info('Nenhuma joia encontrada com esse código de barras.')
-      } finally {
-        isGlobalScanBusyRef.current = false
-        setIsGlobalScanBusy(false)
+      } catch {
+        // Fallback para casamento local
       }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [products, filteredProducts, addToCart],
-  )
+
+      // Casamento exato local (numérico sem zeros à esquerda, SKU normalizado)
+      const exactMatches = products.filter(
+        (p) => isExactCodeMatch(p, code) && getProductAvailableStock(p) > 0,
+      )
+      if (exactMatches.length === 1) {
+        addToCart(exactMatches[0])
+        toast.success(
+          `Joia adicionada: ${exactMatches[0].code || exactMatches[0].sku_novo || exactMatches[0].sku_scaglioni}`,
+        )
+        return
+      }
+      if (exactMatches.length > 1) {
+        toast.info('Mais de um produto encontrado com este código. Selecione na lista.')
+        return
+      }
+
+      // Último recurso: se a digitação filtrou exatamente 1 produto, adiciona
+      if (filteredProducts.length === 1) {
+        addToCart(filteredProducts[0])
+        toast.success(`Joia adicionada: ${filteredProducts[0].code}`)
+        return
+      }
+
+      toast.info('Nenhuma joia encontrada com esse código de barras.')
+    } finally {
+      isGlobalScanBusyRef.current = false
+    }
+  }
 
   // Leitor físico: capturador global padrão do sistema (useBarcodeUsbScanner),
   // extraído da maleta. Lê sem foco no campo; com o campo focado, intercepta a
   // rajada e o código chega COMPLETO via callback (nunca preso no 1º dígito).
-  useBarcodeUsbScanner(processScannedCode, { enabled: !scannerOpen })
-
-  // Rearmamento automático: quando o foco sai do campo de escaneamento, ele volta
-  // sozinho após ~0,5s — exceto se o usuário estiver digitando ativamente em outro
-  // campo (quantidade, cliente, desconto, etc.).
-  const rearmTimerRef = useRef<number | null>(null)
-  useEffect(() => {
-    if (isScannerArmed) return
-
-    const scheduleRearm = () => {
-      if (rearmTimerRef.current !== null) window.clearTimeout(rearmTimerRef.current)
-      rearmTimerRef.current = window.setTimeout(() => {
-        const active = document.activeElement as HTMLElement | null
-        const userTyping =
-          active &&
-          active !== barcodeInputRef.current &&
-          (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)
-        if (!userTyping) {
-          barcodeInputRef.current?.focus()
-          setIsScannerArmed(true)
-        }
-        rearmTimerRef.current = null
-      }, 500)
+  // onScan estável (wrapper em ref) → listener montado UMA vez por página.
+  const processScannedCodeRef = useRef<(code: string) => void>(() => undefined)
+  processScannedCodeRef.current = (code: string) => {
+    // Fila serial de 1 slot: leitura durante processamento pendente não se perde.
+    if (isGlobalScanBusyRef.current) {
+      pendingScanRef.current = code
+      return
     }
+    void runProcessScannedCode(code).finally(() => {
+      isGlobalScanBusyRef.current = false
+      setIsGlobalScanBusy(false)
+      const next = pendingScanRef.current
+      pendingScanRef.current = null
+      if (next) processScannedCodeRef.current(next)
+    })
+  }
 
-    scheduleRearm()
+  useBarcodeUsbScanner(
+    useCallback((code: string) => processScannedCodeRef.current(code), []),
+    { enabled: !scannerOpen },
+  )
 
-    const handleFocusIn = () => {
-      if (!isScannerArmed) scheduleRearm()
-    }
-    document.addEventListener('focusin', handleFocusIn)
-    return () => {
-      if (rearmTimerRef.current !== null) window.clearTimeout(rearmTimerRef.current)
-      document.removeEventListener('focusin', handleFocusIn)
-    }
-  }, [isScannerArmed])
-
-  // Mantém o campo sempre focado quando a tela do PDV fica pronta (armado por padrão)
-  useEffect(() => {
-    if (!isScannerArmed) return
-    const timer = window.setTimeout(() => {
-      const active = document.activeElement as HTMLElement | null
-      const userTyping =
-        active &&
-        active !== barcodeInputRef.current &&
-        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)
-      if (!userTyping) barcodeInputRef.current?.focus()
-    }, 300)
-    return () => window.clearTimeout(timer)
-  }, [isScannerArmed])
+  // (Rearme automático de foco REMOVIDO — o leitor global lê sem foco no campo;
+  // o mecanismo antigo brigava com o botão "x" de limpar o campo e roubava o foco
+  // de outros inputs logo após qualquer leitura.)
 
   // Save as Pending Sale / Reserva
   const handleSavePending = async () => {
@@ -1270,13 +1241,6 @@ export default function PosSale() {
             </Button>
           </div>
         </div>
-
-        {isGlobalScanBusy && (
-          <div className="flex items-center gap-2 text-xs font-semibold text-[#7A5C2E] bg-[#C6A664]/10 border border-[#C6A664]/30 rounded-lg px-3 py-2 w-fit">
-            <Sparkles className="h-4 w-4 animate-pulse" />
-            Lendo código de barras...
-          </div>
-        )}
 
         {/* Container do efeito 'virar página' entre lista de produtos e pagamento */}
         <div className="relative overflow-hidden">

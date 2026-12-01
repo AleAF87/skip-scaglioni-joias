@@ -125,8 +125,11 @@ export function ConferenceModal({ open, onClose, resellerId, draftItems }: Confe
     async (rawCode: string) => {
       const code = (rawCode || '').trim()
       if (!code) return
+      // Leitura nova SUBSTITUI o valor anterior do campo do leitor (nunca acumular);
+      // o texto lido permanece visível até a PRÓXIMA leitura.
       setIsProcessingScan(true)
       setScanAlert(null)
+      setScanInput(code)
       try {
         // 1. Preferência: produto que já está na maleta (caso normal)
         const inBasket = draftItems.find((it) => isExactCodeMatch(it.product, code))

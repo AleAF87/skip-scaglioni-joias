@@ -103,15 +103,9 @@ export default function StockInventory() {
   const [sizes, setSizes] = useState<ProductSize[]>([])
 
   // Search & Multiple Choice Filters
-  // O valor lido pelo leitor fica FIXO no campo: só sai quando o usuário lê o próximo
-  // código, digita por cima ou limpa à mão. sessionStorage cobre remontagens da rota.
-  const [search, setSearch] = useState(() => {
-    try {
-      return sessionStorage.getItem('stock_inventory_search') || ''
-    } catch {
-      return ''
-    }
-  })
+  // O campo inicia EM BRANCO ao abrir a página (sem persistência em sessionStorage):
+  // a leitura nova SUBSTITUI o valor anterior (handleBarcodeScan grava só o código lido).
+  const [search, setSearch] = useState('')
   const [selectedTypes, setSelectedTypes] = useState<string[]>([])
   const [selectedMaterials, setSelectedMaterials] = useState<string[]>([])
   const [selectedSizes, setSelectedSizes] = useState<string[]>([])
@@ -468,16 +462,6 @@ export default function StockInventory() {
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
     )
   }
-
-  // Persiste o valor do campo de busca (inclusive o código lido pelo leitor) entre
-  // remontagens da rota — trocar de página no menu e voltar NÃO apaga o valor lido.
-  useEffect(() => {
-    try {
-      sessionStorage.setItem('stock_inventory_search', search)
-    } catch {
-      // sessionStorage indisponível: o valor simplesmente não sobrevive à remontagem
-    }
-  }, [search])
 
   // Quick inline quantity update
   const handleSaveQuantity = async (id: string) => {
@@ -881,6 +865,8 @@ export default function StockInventory() {
   // Leitor de código de barras (consulta): resolve via productService.resolveBarcode
   // e posiciona a lista no produto/variação. NUNCA movimenta estoque — a página é só consulta.
   const handleBarcodeScan = async (barcode: string) => {
+    // Leitura nova SUBSTITUI o valor anterior do campo, desde já.
+    setSearch(barcode.trim())
     const code = barcode.trim()
     if (!code) return true
     try {

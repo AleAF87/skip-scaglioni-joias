@@ -91,7 +91,8 @@ const buildPhotoList = (product: ResolverProduct): string[] => {
 export default function ProductLookupPage() {
   const { user, isReseller } = useAuth()
 
-  const [scannerOpen, setScannerOpen] = useState(true)
+  // Câmera NÃO abre automaticamente ao entrar na página — só pelo botão "Escanear outro".
+  const [scannerOpen, setScannerOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [notFoundCode, setNotFoundCode] = useState<string | null>(null)
   const [errorCode, setErrorCode] = useState<string | null>(null)
@@ -307,8 +308,8 @@ export default function ProductLookupPage() {
 
   // Leitor físico (USB): capturador global padrão do sistema (useBarcodeUsbScanner) —
   // lê SEM clicar no campo, com o campo focado o código chega COMPLETO via callback
-  // e rajada nova descarta o buffer anterior. Com o leitor de câmera aberto, o
-  // capturador USB não intercepta teclas.
+  // e rajada nova descarta o buffer anterior (nunca preso no primeiro dígito).
+  // Com o leitor de câmera aberto, o capturador USB não intercepta teclas.
   useBarcodeUsbScanner(handleCode, { enabled: !scannerOpen })
 
   const displayName =

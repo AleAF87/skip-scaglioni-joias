@@ -367,14 +367,15 @@ export default function ResellerPosSale() {
   // boolean: false = bip de erro/toast do próprio handleScanCode.
   useBarcodeUsbScanner(
     (code) => {
-      setSearchFilter(code)
+      // Leitura nova SUBSTITUI o valor anterior: limpa o campo ANTES de processar,
+      // para o próximo código chegar num campo vazio (comportamento de PDV real).
+      setSearchFilter('')
       void Promise.resolve(handleScanCode(code)).then((result) => {
         if (result && typeof result === 'object' && result.requiresDuplicateConfirmation) {
           // Leitor físico nunca pergunta: inclui direto (igual ao Enter no campo).
           void handleScanCode(code, { forceDuplicate: true })
         }
       })
-      setSearchFilter('')
     },
     { enabled: !scannerOpen },
   )
