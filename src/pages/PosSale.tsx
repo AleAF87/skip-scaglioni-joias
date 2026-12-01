@@ -838,7 +838,6 @@ export default function PosSale() {
     // limpo para a próxima leitura (o texto lido não fica acumulado).
     setBarcodeOrSearch('')
     isGlobalScanBusyRef.current = true
-    setIsGlobalScanBusy(true)
     try {
       // Caminho preferencial: resolveBarcode (lida com "número + variação" e ambiguidade)
       try {
@@ -917,7 +916,6 @@ export default function PosSale() {
     }
     void runProcessScannedCode(code).finally(() => {
       isGlobalScanBusyRef.current = false
-      setIsGlobalScanBusy(false)
       const next = pendingScanRef.current
       pendingScanRef.current = null
       if (next) processScannedCodeRef.current(next)
