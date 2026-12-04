@@ -23,9 +23,11 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { ImageLightbox } from '@/components/ImageLightbox'
 import {
+  buildBlocksState,
   deliveryBlocksService,
-  DeliveryBlocksState,
   locateBlockForItem,
+  BlockRecord,
+  DeliveryBlocksState,
 } from '@/services/deliveryBlocksService'
 import { buildDeliveryBlocksSnapshotFromRecords } from '@/lib/blocksSnapshot'
 import { deliveryDraftService, DraftBasketItem } from '@/services/deliveryDraftService'
@@ -113,12 +115,21 @@ export default function ResellerDeliveryPage() {
   const [isSubmittingDelivery, setIsSubmittingDelivery] = useState(false)
   const [deliveryNotes, setDeliveryNotes] = useState('')
 
-  // Blocos visuais da montagem ("Separar Bloco") — persistidos no PocketBase
-  const [blocksState, setBlocksState] = useState<DeliveryBlocksState>({
-    closedBlocks: [],
-    openBlockPieces: 0,
-  })
+  // Blocos visuais da montagem ("Separar Bloco") — persistidos no PocketBase.
+  // Guardamos os REGISTROS brutos e derivamos o estado exibido deles (v0.0.338).
+  const [blockRecords, setBlockRecords] = useState<BlockRecord[]>([])
   const [isCreatingBlock, setIsCreatingBlock] = useState(false)
+
+  // IDs das peças reais da maleta (uma entrada por unidade) + estado derivado
+  // dos registros de bloco (fonte única: blockRecords).
+  const draftItemIds = useMemo(
+    () => draftItems.flatMap((it) => Array<string>(it.quantity).fill(it.product.id)),
+    [draftItems],
+  )
+  const blocksState = useMemo(
+    () => buildBlocksState(blockRecords, draftItemIds),
+    [blockRecords, draftItemIds],
+  )
 
   // Retorno sonoro da leitura (por usuário, salvo no localStorage)
   const { audioMode, audioModeRef, changeAudioMode: handleAudioModeChange } = useScanAudio(user?.id)
@@ -194,8 +205,8 @@ export default function ResellerDeliveryPage() {
         if (!cancelled) setIsLoadingDraft(false)
       }
       try {
-        const blocks = await deliveryBlocksService.get(resellerId)
-        if (!cancelled) setBlocksState(blocks)
+        const recs = await deliveryBlocksService.listRecords(resellerId)
+        if (!cancelled) setBlockRecords(recs)
       } catch (err) {
         console.error('Erro ao carregar blocos da maleta:', err)
         if (!cancelled) toast.error('Não foi possível carregar os blocos salvos desta maleta.')
@@ -244,12 +255,8 @@ export default function ResellerDeliveryPage() {
         if (targetBlock !== null) {
           // A peça lida entra NAQUELE bloco (lista de IDs no registro do bloco).
           try {
-            const next = await deliveryBlocksService.addItemToBlock(
-              resellerId,
-              targetBlock,
-              prod.id,
-            )
-            setBlocksState(next)
+            await deliveryBlocksService.addItemToBlock(resellerId, targetBlock, prod.id)
+            setBlockRecords(await deliveryBlocksService.listRecords(resellerId))
           } catch (err) {
             console.error('Erro ao adicionar a peça ao bloco:', err)
             toast.error('A peça entrou na maleta, mas falhou ao entrar no bloco. Tente reler.')
@@ -270,24 +277,24 @@ export default function ResellerDeliveryPage() {
   // Blocos acompanham as peças: remover da maleta tira do bloco também
   // ---------------------------------------------------------------------
   const syncBlocksAfterRemoval = useCallback(
-    async (removedQty: number, itemIndex: number) => {
+    async (productId: string, removedQty: number, itemIndex: number) => {
       if (!resellerId || blocksState.closedBlocks.length === 0) return
       try {
-        const loc = locateBlockForItem(blocksState, itemIndex)
+        const loc = locateBlockForItem(blockRecords, draftItems, itemIndex)
         if (loc.blockIndex === null) return
-        const next = await deliveryBlocksService.removeItemPiece(
+        await deliveryBlocksService.removeItemPiece(
           resellerId,
           loc.blockIndex,
-          itemIndex,
-          draftItems,
+          productId,
+          draftItemIds,
         )
-        setBlocksState(next)
+        setBlockRecords(await deliveryBlocksService.listRecords(resellerId))
       } catch (err) {
         console.error('Erro ao atualizar o bloco após remoção da peça:', err)
         toast.error('A peça saiu da maleta, mas falhou ao atualizar o bloco no PocketBase.')
       }
     },
-    [blocksState, resellerId, draftItems],
+    [blocksState, blockRecords, resellerId, draftItems, draftItemIds],
   )
 
   const removeDraftItem = async (draftId: string) => {
@@ -297,7 +304,7 @@ export default function ResellerDeliveryPage() {
     setDraftItems((prev) => prev.filter((it) => it.id !== draftId))
     try {
       await deliveryDraftService.remove(draftId)
-      await syncBlocksAfterRemoval(removed.quantity, removedIndex)
+      await syncBlocksAfterRemoval(removed.product?.id || '', removed.quantity, removedIndex)
     } catch {
       toast.error('Falha ao remover o item do rascunho salvo.')
       if (removed) setDraftItems((prev) => [removed, ...prev.filter((it) => it.id !== draftId)])
@@ -509,7 +516,7 @@ export default function ResellerDeliveryPage() {
       await deliveryDraftService.clear(resellerId)
       await deliveryBlocksService.clear(resellerId)
       setDraftItems([])
-      setBlocksState({ closedBlocks: [], openBlockPieces: 0 })
+      setBlockRecords([])
       setDeliveryNotes('')
       toast.success('Entrega confirmada! Estoque geral debitado e posse da revendedora atualizada.')
       navigate('/revendedoras?reseller=' + encodeURIComponent(resellerId))
@@ -539,10 +546,10 @@ export default function ResellerDeliveryPage() {
         .slice()
         .reverse()
         .flatMap((it) => Array<string>(it.quantity).fill(it.product.id))
-      const next = await deliveryBlocksService.addBlock(resellerId, pieceIds)
-      setBlocksState(next)
+      await deliveryBlocksService.addBlock(resellerId, pieceIds)
+      setBlockRecords(await deliveryBlocksService.listRecords(resellerId))
       toast.success(
-        `Bloco #${next.closedBlocks.length} separado com ${pieceIds.length} peça(s). Clique no bloco para ler peças nele.`,
+        `Bloco #${blocksState.closedBlocks.length + 1} separado com ${pieceIds.length} peça(s). Clique no bloco para ler peças nele.`,
       )
     } catch (err) {
       console.error('Erro ao separar bloco:', err)
@@ -943,13 +950,14 @@ export default function ResellerDeliveryPage() {
                 <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
                   {draftItems.map((it, idx) => {
                     // Blocos mais recentes ficam no TOPO da lista (mais recente primeiro)
-                    const loc = locateBlockForItem(blocksState, idx)
+                    const loc = locateBlockForItem(blockRecords, draftItems, idx)
                     const blockPieces =
                       loc.blockIndex !== null ? blocksState.closedBlocks[loc.blockIndex] : null
                     const isBlockStart =
                       blockPieces !== null &&
                       (idx === 0 ||
-                        locateBlockForItem(blocksState, idx - 1).blockIndex !== loc.blockIndex)
+                        locateBlockForItem(blockRecords, draftItems, idx - 1).blockIndex !==
+                          loc.blockIndex)
                     return (
                       <Fragment key={it.id}>
                         {isBlockStart && (

@@ -20,6 +20,11 @@ import pb from '@/lib/pocketbase/client'
  * repetidos), peça que não existe mais não retém contagem fantasma e, se a
  * maleta esvazia, todos os blocos ficam zerados. Peças lançadas após o
  * último corte ficam explicitamente fora de qualquer bloco.
+ *
+ * Retrocompatibilidade (v0.0.338): blocos gravados no modelo antigo têm
+ * `pieces` (número) e `piece_ids` vazio — são tratados como bloco SEM lista
+ * de IDs: continuam existindo (com a contagem do modelo antigo) e não quebram
+ * o render, mas não alocam peças nem geram divisória.
  */
 
 /** Estado derivado e já cruzado com as peças reais da maleta. */
@@ -36,6 +41,8 @@ export interface BlockRecord {
   owner: string
   seq: number
   piece_ids?: string[]
+  /** Legado (modelo antigo): contagem do bloco quando não há lista de IDs. */
+  pieces?: number
 }
 
 export interface BlocksPosition {
@@ -45,27 +52,43 @@ export interface BlocksPosition {
   blockIndex: number | null
 }
 
-function blockPieceIds(r: BlockRecord): string[] {
+/** Registros ordenados por seq, tolerando entrada não-array (defesa extra). */
+function sortedRecords(records: BlockRecord[] | null | undefined): BlockRecord[] {
+  const list = Array.isArray(records) ? records : []
+  return [...list].sort((a, b) => (Number(a?.seq) || 0) - (Number(b?.seq) || 0))
+}
+
+function blockPieceIds(r: BlockRecord | null | undefined): string[] {
+  if (!r) return []
+  // Registro antigo sem `piece_ids` (ou com valor não-array — ex. `pieces`
+  // numérico do modelo legado) é um bloco SEM lista de IDs.
   return Array.isArray(r.piece_ids) ? r.piece_ids.filter((x): x is string => !!x) : []
 }
 
 /** IDs por bloco, ordem de criação (0-based = índice do array). */
-function blockIdLists(records: BlockRecord[]): string[][] {
-  return [...records].sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0)).map(blockPieceIds)
+function blockIdLists(records: BlockRecord[] | null | undefined): string[][] {
+  return sortedRecords(records).map(blockPieceIds)
 }
 
 /**
  * Conta, para cada bloco, quantas de suas peças EXISTEM na maleta atual
  * (draftItemIds = IDs dos produtos na lista real, uma entrada por unidade).
  * É a contagem exibida: bloco cujas peças saíram da maleta fica zerado.
+ * Bloco legado (sem lista de IDs) preserva a contagem do modelo antigo.
  */
-function realPieceCounts(blockIds: string[][], draftItemIds: string[]): number[] {
+function realPieceCounts(records: BlockRecord[], draftItemIds: string[]): number[] {
+  const ids = blockIdLists(records)
   const available = new Map<string, number>()
   for (const id of draftItemIds) available.set(id, (available.get(id) || 0) + 1)
   const consumed = new Map<string, number>()
-  return blockIds.map((ids) => {
+  return records.map((r, i) => {
+    const blockIds = ids[i]
+    if (blockIds.length === 0) {
+      // Legado: sem IDs, a contagem é o campo `pieces` do modelo antigo.
+      return Math.max(0, Math.floor(Number(r?.pieces) || 0))
+    }
     let count = 0
-    for (const id of ids) {
+    for (const id of blockIds) {
       const have = available.get(id) || 0
       const used = consumed.get(id) || 0
       if (used < have) {
@@ -82,11 +105,11 @@ function realPieceCounts(blockIds: string[][], draftItemIds: string[]): number[]
  * (draftItemIds: uma entrada por unidade, em qualquer ordem).
  */
 export function buildBlocksState(
-  records: BlockRecord[],
+  records: BlockRecord[] | null | undefined,
   draftItemIds: string[],
 ): DeliveryBlocksState {
   return {
-    closedBlocks: realPieceCounts(blockIdLists(records), draftItemIds),
+    closedBlocks: realPieceCounts(sortedRecords(records), draftItemIds),
     openBlockPieces: 0,
   }
 }
@@ -98,47 +121,26 @@ export function buildBlocksState(
  * mais antigo. Itens de quantity > 1 contam como várias ocorrências seguidas.
  */
 export function locateBlockForItem(
-  records: BlockRecord[],
-  draftItems: { product: { id: string }; quantity: number }[],
+  records: BlockRecord[] | null | undefined,
+  draftItems: { product?: { id?: string }; quantity?: number }[],
   itemIndex: number,
 ): BlocksPosition {
-  const blockIds = blockIdLists(records)
+  const sorted = sortedRecords(records)
+  const blockIds = blockIdLists(sorted)
   const counts = realPieceCounts(
-    blockIds,
-    draftItems.map((it) => it.product?.id || ''),
+    sorted,
+    draftItems.map((it) => it?.product?.id || ''),
   )
 
-  // Consumo por bloco, do mais recente para o mais antigo, sobre a lista real.
-  // remaining[block] = ocorrências daquele bloco ainda não alocadas.
-  const remaining = [...counts]
   const itemBlock: (number | null)[] = draftItems.map(() => null)
-  for (let b = blockIds.length - 1; b >= 0; b--) {
-    for (let i = 0; i < draftItems.length && remaining[b] > 0; i++) {
-      const pid = draftItems[i]?.product?.id || ''
-      if (!pid) continue
-      if (!blockIds[b].includes(pid)) continue
-      // Ocorrências deste produto já alocadas em blocos MAIS NOVOS ou acima
-      // desta posição: uma ocorrência só entra neste bloco se ainda sobra.
-      itemBlock[i] = b
-      remaining[b] -= 1
-    }
-  }
-
-  // itemBlock agora marca cada peça real com seu bloco (ou null). O `remaining`
-  // que não couber (produto não está mais na maleta) simplesmente não alocou.
-  // Recalcula corretamente: alocação gulosa do mais novo para o mais antigo
-  // respeitando a ordem — primeiro consumo as ocorrências mais recentes.
-  const allocated = new Map<string, number>()
-  itemBlock.fill(null)
-  const remaining2 = [...counts]
+  const remaining = [...counts]
   for (let i = 0; i < draftItems.length; i++) {
     const pid = draftItems[i]?.product?.id || ''
     if (!pid) continue
     for (let b = blockIds.length - 1; b >= 0; b--) {
-      if (remaining2[b] > 0 && blockIds[b].includes(pid)) {
+      if (remaining[b] > 0 && blockIds[b].includes(pid)) {
         itemBlock[i] = b
-        remaining2[b] -= 1
-        allocated.set(pid, (allocated.get(pid) || 0) + 1)
+        remaining[b] -= 1
         break
       }
     }
@@ -156,13 +158,14 @@ export function locateBlockForItem(
  * onde foram inseridas e o divisor aparece na posição real).
  */
 export function locateBlockDividers(
-  records: BlockRecord[],
-  draftItems: { product: { id: string }; quantity: number }[],
+  records: BlockRecord[] | null | undefined,
+  draftItems: { product?: { id?: string }; quantity?: number }[],
 ): (number | null)[] {
-  const blockIds = blockIdLists(records)
+  const sorted = sortedRecords(records)
+  const blockIds = blockIdLists(sorted)
   const counts = realPieceCounts(
-    blockIds,
-    draftItems.map((it) => it.product?.id || ''),
+    sorted,
+    draftItems.map((it) => it?.product?.id || ''),
   )
   const itemBlock: (number | null)[] = draftItems.map(() => null)
   const remaining = [...counts]
@@ -197,10 +200,11 @@ export const deliveryBlocksService = {
   },
 
   async listRecords(resellerId: string): Promise<BlockRecord[]> {
-    return pb.collection('delivery_blocks').getFullList<BlockRecord>({
+    const raw = await pb.collection('delivery_blocks').getFullList<BlockRecord>({
       filter: `reseller = '${resellerId}'`,
       sort: 'seq',
     })
+    return Array.isArray(raw) ? raw : []
   },
 
   /** Fecha um bloco com a LISTA de IDs das peças lançadas desde o último corte. */
@@ -262,7 +266,7 @@ export const deliveryBlocksService = {
     if (records.length === 0) return buildBlocksState(records, draftItemIds)
     if (!productId) return buildBlocksState(records, draftItemIds)
 
-    const sorted = [...records].sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0))
+    const sorted = sortedRecords(records)
     const target = sorted[Math.min(Math.max(blockIndex, 0), sorted.length - 1)]
     const ids = blockPieceIds(target)
     // Retira a primeira ocorrência do produto no bloco (a mais antiga): como a

@@ -29,9 +29,12 @@ export function buildDeliveryBlocksSnapshotFromRecords(
     .sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0))
     .map((r, idx) => {
       const pieceIds = Array.isArray(r.piece_ids) ? r.piece_ids.filter((x): x is string => !!x) : []
+      // Bloco antigo (modelo legado): sem lista de IDs, mantém a contagem do
+      // campo numérico `pieces` para não sumir do retrato.
+      const legacyPieces = Math.max(0, Math.floor(Number(r?.pieces) || 0))
       return {
         seq: Number(r.seq) || idx + 1,
-        quantity: pieceIds.length,
+        quantity: pieceIds.length > 0 ? pieceIds.length : legacyPieces,
         piece_ids: pieceIds,
       }
     })
