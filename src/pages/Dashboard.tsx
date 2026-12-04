@@ -97,7 +97,7 @@ export default function Dashboard() {
           if (qty <= effectiveMin) {
             lowStock.push({ ...p, totalStock: qty })
           }
-          const typeName = p.expand?.type?.name || 'Outros'
+          const typeName = p.expand?.type?.name || 'Não informado'
           typeCounter[typeName] = (typeCounter[typeName] || 0) + qty
         })
 
@@ -306,7 +306,7 @@ export default function Dashboard() {
         if (qty <= effectiveMin) {
           lowStock.push({ ...p, totalStock: qty })
         }
-        const typeName = p.expand?.type?.name || 'Outros'
+        const typeName = p.expand?.type?.name || 'Não informado'
         typeCounter[typeName] = (typeCounter[typeName] || 0) + qty
       })
 

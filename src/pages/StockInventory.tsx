@@ -842,15 +842,33 @@ export default function StockInventory() {
     }
   }
 
+  // Exclusão com DUPLA confirmação (v0.0.336): dois cliques distintos, o segundo
+  // avisando explicitamente que a ação é irreversível. Antes de apagar, TODOS os
+  // dados do produto vão para a coleção 'excluidos' (deleteProduct arquiva).
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
+
   const handleDeleteProduct = async (id: string, name: string) => {
-    if (window.confirm(`Tem certeza que deseja excluir a joia "${name}"?`)) {
-      try {
-        await productService.deleteProduct(id)
-        toast.success('Produto excluído do estoque.')
-        reloadData()
-      } catch (err) {
-        toast.error('Não foi possível excluir o produto.')
-      }
+    if (deleteConfirmId !== id) {
+      setDeleteConfirmId(id)
+      toast.info(`1ª confirmação: excluir a joia "${name}"? Clique novamente para continuar.`)
+      return
+    }
+    setDeleteConfirmId(null)
+    if (
+      !window.confirm(
+        `ATENÇÃO: a exclusão da joia "${name}" é IRREVERSÍVEL. Os dados serão arquivados em "excluidos", mas a peça sai do estoque e não pode ser restaurada pela tela. Confirmar a exclusão definitiva?`,
+      )
+    ) {
+      return
+    }
+    try {
+      await productService.deleteProduct(id)
+      toast.success('Produto excluído do estoque (dados arquivados em "excluidos").')
+      reloadData()
+    } catch (err) {
+      toast.error(
+        'Não foi possível excluir o produto: a cópia para "excluidos" falhou. Nada foi apagado.',
+      )
     }
   }
 
@@ -976,24 +994,12 @@ export default function StockInventory() {
             </>
           )}
 
-          <Link to="/etiquetas-codigo-barras">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="border-[#7A5C2E] text-[#7A5C2E] bg-white hover:bg-[#F3EAD8] font-semibold shadow-2xs"
-              title="Gerar e imprimir etiquetas completas com código de barras Code128 em PDF"
-            >
-              <Barcode className="h-4 w-4 mr-1.5 text-[#C6A664]" />
-              Etiquetas de Código de Barras
-            </Button>
-          </Link>
-          <div className="flex items-center gap-1">
-            <a
-              href="/modelo-importacao-produtos.csv"
-              download="modelo-importacao-produtos.csv"
-              className="inline-flex items-center"
-            >
+          {/* Botões removidos/ocultos em v0.0.336 (código preservado):
+              - "Etiquetas de Código de Barras" (Link to /etiquetas-codigo-barras): removido
+              - "Baixar CSV Modelo" (href=/modelo-importacao-produtos.csv): oculto, código mantido
+              - "+ Novo Produto" (Link to /produtos): removido — cadastro segue pelas outras entradas */}
+          <div className="hidden">
+            <a href="/modelo-importacao-produtos.csv" download="modelo-importacao-produtos.csv">
               <Button
                 type="button"
                 variant="outline"
@@ -1005,25 +1011,7 @@ export default function StockInventory() {
                 Baixar CSV Modelo
               </Button>
             </a>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              onClick={() => setCsvInfoModalOpen(true)}
-              className="h-8 w-8 text-[#7A5C2E] hover:bg-[#F3EAD8]"
-              title="Ver instruções do arquivo CSV modelo"
-              aria-label="Ver instruções do CSV modelo"
-            >
-              <HelpCircle className="h-4 w-4" />
-            </Button>
           </div>
-
-          <Link to="/produtos">
-            <Button className="bg-gradient-to-r from-[#7A5C2E] to-[#C6A664] hover:opacity-90 text-white font-semibold shadow-xs">
-              <Plus className="h-4 w-4 mr-1.5" />
-              Novo Produto
-            </Button>
-          </Link>
 
           {isSuperAdmin && (
             <Button
@@ -2094,7 +2082,16 @@ export default function StockInventory() {
                             size="icon"
                             onClick={() => handleDeleteProduct(p.id, p.description)}
                             className="h-8 w-8 text-[#B3261E] hover:bg-[#B3261E]/10"
-                            title="Excluir peça"
+                            title={
+                              deleteConfirmId === p.id
+                                ? 'Clique de novo para confirmar a exclusão (irreversível)'
+                                : 'Excluir peça'
+                            }
+                            aria-label={
+                              deleteConfirmId === p.id
+                                ? `Confirmar exclusão da peça ${p.description}`
+                                : `Excluir peça ${p.description}`
+                            }
                           >
                             <Trash2 className="h-4 w-4" />
                           </Button>

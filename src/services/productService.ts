@@ -518,7 +518,59 @@ export const productService = {
     return pb.collection('products').update<Product>(id, formData)
   },
 
-  async deleteProduct(id: string) {
+  async deleteProduct(id: string, options?: { operatorId?: string }) {
+    // Arquivamento pré-exclusão (v0.0.336): transfere TODOS os dados do produto
+    // para a coleção 'excluidos' ANTES de apagar. Se a cópia falhar, o produto
+    // NÃO é excluído — a exceção sobe para a chamada avisar o usuário.
+    const record = await pb.collection('products').getOne<any>(id, {
+      expand: 'type,material,size,marca_id',
+    })
+
+    // Fotos: nomes de arquivo gravados + URLs de imagem referenciadas
+    const fotos: string[] = Array.isArray(record.photos) ? [...record.photos] : []
+    if (record.image_url) fotos.push(record.image_url)
+    try {
+      const images = await pb.collection('product_images').getFullList({
+        filter: `product = '${id}'`,
+        fields: 'image_url,file',
+      })
+      images.forEach((img: any) => {
+        if (img.file) fotos.push(img.file)
+        if (img.image_url) fotos.push(img.image_url)
+      })
+    } catch {
+      // segue sem as imagens da galeria — o resto dos dados é arquivado
+    }
+
+    // Vínculos de categorias (product_category_links), com nome da categoria
+    const categorias: any[] = []
+    try {
+      const links = await pb.collection('product_category_links').getFullList({
+        filter: `product = '${id}'`,
+        expand: 'category',
+      })
+      links.forEach((l: any) => {
+        categorias.push({
+          category: l.category,
+          nome: l.expand?.category?.name || '',
+          grupo: l.expand?.category?.group || '',
+          is_principal: Boolean(l.is_principal),
+        })
+      })
+    } catch {
+      // segue sem os vínculos — o resto dos dados é arquivado
+    }
+
+    await pb.collection('excluidos').create({
+      product_id: id,
+      code: record.code || '',
+      nome: record.nome_produto || record.description || '',
+      dados: record,
+      fotos,
+      categorias,
+      excluido_por: options?.operatorId || pb.authStore.model?.id || '',
+    })
+
     return pb.collection('products').delete(id)
   },
 

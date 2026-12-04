@@ -170,7 +170,7 @@ export const productCreationService = {
       if (group === 'tipo' && !tipo) tipo = (cat.name || '').trim()
       if (group === 'metal' && !metal) metal = (cat.name || '').trim()
     }
-    return { grupoTipo, grupoMetal, tipo, metal }
+    return { tipo, metal }
   },
 
   deriveSkuHints(
