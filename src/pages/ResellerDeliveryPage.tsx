@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
@@ -90,7 +91,7 @@ function countClosedBlockPieces(state: DeliveryBlocksState): number {
 export default function ResellerDeliveryPage() {
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
-  const { user } = useAuth()
+  const { user, isSuperAdmin } = useAuth()
   const resellerId = searchParams.get('reseller') || ''
 
   const [reseller, setReseller] = useState<Reseller | null>(null)
@@ -105,6 +106,17 @@ export default function ResellerDeliveryPage() {
   // Maleta (rascunho no PocketBase) — mais recente primeiro
   const [draftItems, setDraftItems] = useState<DraftBasketItem[]>([])
   const [isLoadingDraft, setIsLoadingDraft] = useState(true)
+
+  // v0.0.340 — Fix 4: enquanto a página verifica/consulta o rascunho salvo (peças
+  // e blocos) antes de liberar a tela, mostra um indicador claro de carregamento.
+  // Evita que a tela vazia interim seja lida como "maleta nova sem rascunho".
+  const [isInitializing, setIsInitializing] = useState(true)
+
+  // v0.0.340 — Fix 1: produtos do rascunho sem saldo atual no estoque geral.
+  // Mapa productId -> quantidade atual (consultada na carga e revalidada quando
+  // o estoque disponível é recarregado). Quem está com saldo 0 fica FORA da
+  // lista da maleta e aparece em cartão de destaque vermelho, até a reposição.
+  const [currentStock, setCurrentStock] = useState<Record<string, number>>({})
 
   // Leitor / digitação
   const [scanInput, setScanInput] = useState('')
@@ -174,11 +186,83 @@ export default function ResellerDeliveryPage() {
     }
   }, [])
 
+  // v0.0.340 — Fix 2: carrega o rascunho já ORDENADO de forma coerente com as
+  // piece_ids dos blocos: a peça direcionada (foco) a um bloco antigo fica
+  // DENTRO da fronteira do bloco dela, sem divisor fantasma e sem a
+  // contradição posição-física vs. pertença por piece_ids ao reabrir a página.
+  const orderDraftsByBlocks = useCallback(
+    (drafts: DraftBasketItem[], records: BlockRecord[]): DraftBasketItem[] => {
+      if (records.length === 0) return drafts
+      // IDs de peça na ordem dos blocos (bloco mais antigo primeiro — mesma
+      // ordem em que os blocos aparecem na lista, que é "mais recente no topo").
+      const order: string[] = []
+      const blockIdSet = new Set<string>()
+      for (const rec of records.slice().reverse()) {
+        for (const pid of rec.piece_ids || []) {
+          order.push(pid)
+          blockIdSet.add(pid)
+        }
+      }
+      // Resto (peças fora de bloco, ainda não separadas): mais recentes primeiro.
+      const rest: string[] = []
+      const seenRest = new Set<string>()
+      for (const it of drafts) {
+        for (let i = 0; i < it.quantity; i++) {
+          const pid = it.product.id
+          if (!blockIdSet.has(pid) && !seenRest.has(pid)) {
+            rest.push(pid)
+            seenRest.add(pid)
+          }
+        }
+      }
+      const fullOrder = [...order, ...rest]
+      const rank = new Map<string, number>()
+      fullOrder.forEach((pid, i) => rank.set(pid, i))
+      const rankOf = (it: DraftBasketItem) => rank.get(it.product.id) ?? fullOrder.length
+      return drafts.slice().sort((a, b) => rankOf(a) - rankOf(b))
+    },
+    [],
+  )
+
+  // v0.0.340 — Fix 1: consulta a quantidade ATUAL de cada produto do rascunho
+  // (o product_json do rascunho congela o estoque do momento da leitura).
+  const refreshCurrentStock = useCallback(async (items: DraftBasketItem[]) => {
+    const ids = Array.from(new Set(items.map((it) => it.product.id)))
+    const results = await Promise.all(
+      ids.map(async (id) => {
+        try {
+          const p = await productService.getProductById(id)
+          return [id, Number(p.quantity) || 0] as const
+        } catch {
+          // Falha pontual: mantém o estoque congelado do snapshot (não bloqueia
+          // a peça por erro de rede).
+          return null
+        }
+      }),
+    )
+    setCurrentStock((prev) => {
+      const next = { ...prev }
+      for (const r of results) {
+        if (r) next[r[0]] = r[1]
+      }
+      return next
+    })
+  }, [])
+
+  // Estoque atual dos produtos já na maleta, reavaliado sempre que a lista de
+  // produtos disponíveis for recarregada (busca/repus estoque → tempo real).
+  useEffect(() => {
+    if (draftItems.length === 0) return
+    void refreshCurrentStock(draftItems)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [availableProducts])
+
   useEffect(() => {
     let cancelled = false
     if (!resellerId) {
       setIsLoadingContext(false)
       setIsLoadingDraft(false)
+      setIsInitializing(false)
       return
     }
     ;(async () => {
@@ -200,15 +284,13 @@ export default function ResellerDeliveryPage() {
       // consistência dos blocos, que depende das peças para cruzar pertenças.
       let draftLoaded = false
       let loadedDrafts: DraftBasketItem[] = []
+      let loadedRecords: BlockRecord[] = []
       try {
         const drafts = await deliveryDraftService.list(resellerId)
         loadedDrafts = drafts
         draftLoaded = true
-        if (!cancelled) setDraftItems(drafts)
       } catch {
         if (!cancelled) toast.error('Não foi possível carregar o rascunho salvo da maleta.')
-      } finally {
-        if (!cancelled) setIsLoadingDraft(false)
       }
       // Rotina de consistência (v0.0.339): roda SEMPRE na abertura da maleta.
       // Aparar/remove blocos inconsistentes (IDs que não existem mais nas peças
@@ -220,22 +302,31 @@ export default function ResellerDeliveryPage() {
           const draftIds = loadedDrafts.flatMap((it) =>
             Array<string>(it.quantity).fill(it.product.id),
           )
-          const recs = await deliveryBlocksService.consolidate(resellerId, draftIds)
-          if (!cancelled) setBlockRecords(recs)
+          loadedRecords = await deliveryBlocksService.consolidate(resellerId, draftIds)
         } else {
-          const recs = await deliveryBlocksService.listRecords(resellerId)
-          if (!cancelled) setBlockRecords(recs)
+          loadedRecords = await deliveryBlocksService.listRecords(resellerId)
         }
+        if (!cancelled) setBlockRecords(loadedRecords)
       } catch (err) {
         console.error('Erro ao carregar/consistir blocos da maleta:', err)
         if (!cancelled) toast.error('Não foi possível carregar os blocos salvos desta maleta.')
       }
+      // Fix 2: aplica a ordem coerente com os blocos (só se o rascunho carregou
+      // — nunca reordena sobre uma carga falha).
+      if (draftLoaded && !cancelled) {
+        setDraftItems(orderDraftsByBlocks(loadedDrafts, loadedRecords))
+        setIsLoadingDraft(false)
+        void refreshCurrentStock(loadedDrafts)
+      } else if (!cancelled) {
+        setIsLoadingDraft(false)
+      }
       await loadAvailableProducts()
+      if (!cancelled) setIsInitializing(false)
     })()
     return () => {
       cancelled = true
     }
-  }, [resellerId, loadAvailableProducts])
+  }, [resellerId, loadAvailableProducts, orderDraftsByBlocks, refreshCurrentStock])
 
   // ---------------------------------------------------------------------
   // Inclusão de produto na maleta (persiste no PocketBase na hora)
@@ -267,15 +358,36 @@ export default function ResellerDeliveryPage() {
             return false
           }
           const item = await deliveryDraftService.add(resellerId, prod, 1, prod.selling_price || 0)
-          // Sempre no TOPO da lista (mais recente primeiro)
-          setDraftItems((prev) => [item, ...prev])
+          // Fix 2 (v0.0.340): peça direcionada a um bloco (foco) entra DENTRO da
+          // fronteira do bloco dela (mantendo os blocos contíguos); peça sem
+          // bloco-alvo vai para o TOPO, acima de todos os blocos fechados.
+          setDraftItems((prev) => {
+            if (targetBlock === null) return [item, ...prev]
+            // Índice do ÚLTIMO item do bloco alvo na lista atual (blocos são
+            // contíguos; se ainda não houver fronteira visível, cai no topo).
+            const seq = blockRecords.slice().reverse()[targetBlock]?.piece_ids || []
+            let lastIdx = -1
+            for (let i = 0; i < prev.length; i++) {
+              const inTarget = prev[i].quantity > 0 && seq.includes(prev[i].product.id)
+              if (inTarget) lastIdx = i
+              else if (lastIdx >= 0) break // fim da fronteira contígua do bloco
+            }
+            if (lastIdx < 0) return [item, ...prev]
+            return [...prev.slice(0, lastIdx + 1), item, ...prev.slice(lastIdx + 1)]
+          })
+          // Estoque atual fica conhecido na hora (evita max velho no campo de qtd)
+          setCurrentStock((prev) => ({ ...prev, [prod.id]: stockQty }))
           toast.success(`Adicionada à maleta: ${prod.code}`)
         }
         if (targetBlock !== null) {
           // A peça lida entra NAQUELE bloco (lista de IDs no registro do bloco).
           try {
             await deliveryBlocksService.addItemToBlock(resellerId, targetBlock, prod.id)
-            setBlockRecords(await deliveryBlocksService.listRecords(resellerId))
+            const recs = await deliveryBlocksService.listRecords(resellerId)
+            setBlockRecords(recs)
+            // Reordena a lista para ficar coerente com as piece_ids dos blocos
+            // (a fronteira do bloco alvo ganhou a nova peça sem divisor extra).
+            setDraftItems((prev) => orderDraftsByBlocks(prev, recs))
           } catch (err) {
             console.error('Erro ao adicionar a peça ao bloco:', err)
             toast.error('A peça entrou na maleta, mas falhou ao entrar no bloco. Tente reler.')
@@ -289,7 +401,7 @@ export default function ResellerDeliveryPage() {
         return false
       }
     },
-    [draftItems, resellerId],
+    [draftItems, resellerId, blockRecords, orderDraftsByBlocks],
   )
 
   // ---------------------------------------------------------------------
@@ -333,7 +445,9 @@ export default function ResellerDeliveryPage() {
   const changeDraftQty = async (draftId: string, qty: number) => {
     const item = draftItems.find((it) => it.id === draftId)
     if (!item) return
-    const maxQty = item.product.quantity ?? qty
+    // Fix 1 (v0.0.340): limite pela quantidade ATUAL do estoque geral (o
+    // product_json do rascunho congela o estoque do momento da leitura).
+    const maxQty = currentStock[item.product.id] ?? item.product.quantity ?? qty
     const safeQty = Math.max(1, Math.min(qty || 1, maxQty))
     setDraftItems((prev) =>
       prev.map((it) => (it.id === draftId ? { ...it, quantity: safeQty } : it)),
@@ -494,18 +608,37 @@ export default function ResellerDeliveryPage() {
   // ---------------------------------------------------------------------
   // Totais e confirmação da entrega
   // ---------------------------------------------------------------------
+  // v0.0.340 — Fix 1: itens do rascunho SEM saldo atual no estoque geral ficam
+  // FORA da lista da maleta e viram cartão de destaque vermelho. A lista é
+  // reavaliada em tempo real: ao repor o estoque, a peça volta automaticamente.
+  const { inStockDraftItems, outOfStockDraftItems } = useMemo(() => {
+    if (Object.keys(currentStock).length === 0) {
+      return { inStockDraftItems: draftItems, outOfStockDraftItems: [] as DraftBasketItem[] }
+    }
+    const inStock: DraftBasketItem[] = []
+    const outOfStock: DraftBasketItem[] = []
+    for (const it of draftItems) {
+      const cur = currentStock[it.product.id]
+      if (cur !== undefined && cur <= 0) outOfStock.push(it)
+      else inStock.push(it)
+    }
+    return { inStockDraftItems: inStock, outOfStockDraftItems: outOfStock }
+  }, [draftItems, currentStock])
+
   const totalPieces = useMemo(
-    () => draftItems.reduce((acc, it) => acc + it.quantity, 0),
-    [draftItems],
+    () => inStockDraftItems.reduce((acc, it) => acc + it.quantity, 0),
+    [inStockDraftItems],
   )
   const totalValue = useMemo(
-    () => draftItems.reduce((acc, it) => acc + it.quantity * it.selling_price, 0),
-    [draftItems],
+    () => inStockDraftItems.reduce((acc, it) => acc + it.quantity * it.selling_price, 0),
+    [inStockDraftItems],
   )
   const handQty = useMemo(() => stockItems.reduce((acc, it) => acc + it.quantity, 0), [stockItems])
 
   const handleConfirmDelivery = async () => {
-    if (!resellerId || draftItems.length === 0) return
+    // Fix 1: confirmação usa SOMENTE as peças com saldo — o que está sem
+    // estoque fica no rascunho (não some), para voltar após a reposição.
+    if (!resellerId || inStockDraftItems.length === 0) return
     setIsSubmittingDelivery(true)
     try {
       // Retrato dos blocos (seq + IDs das peças) gravado NA maleta cadastrada,
@@ -514,7 +647,7 @@ export default function ResellerDeliveryPage() {
       const blocksSnapshot = buildDeliveryBlocksSnapshotFromRecords(blockRecords)
       const delivery = await resellerStockService.createDelivery({
         reseller_id: resellerId,
-        items: draftItems.map((it) => ({
+        items: inStockDraftItems.map((it) => ({
           product_id: it.product.id,
           quantity: it.quantity,
           selling_price: it.selling_price,
@@ -704,6 +837,26 @@ export default function ResellerDeliveryPage() {
           <ZoomIn className="h-4 w-4" />
         </span>
       </button>
+    )
+  }
+
+  // Fix 4 (v0.0.340): enquanto o rascunho/blocos estão sendo verificados no
+  // servidor, mostra indicador claro — a tela vazia interim não é "maleta nova".
+  if (isInitializing) {
+    return (
+      <div
+        className="p-10 flex flex-col items-center justify-center gap-3 min-h-[50vh]"
+        role="status"
+        aria-live="polite"
+      >
+        <Loader2 className="h-8 w-8 animate-spin text-[#C6A664]" aria-hidden="true" />
+        <p className="text-sm font-semibold text-[#2D2A26]">
+          Carregando maleta — verificando rascunho salvo...
+        </p>
+        <p className="text-xs text-[#6B655E]">
+          Consultando peças e blocos já gravados para esta revendedora.
+        </p>
+      </div>
     )
   }
 
@@ -945,101 +1098,159 @@ export default function ResellerDeliveryPage() {
                     </>
                   )}
                 </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setConferenceOpen(true)}
-                  className="border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8] text-xs h-9 shrink-0"
-                >
-                  <ClipboardCheck className="h-4 w-4" /> Conferência
-                </Button>
+                {/* Fix 3 (v0.0.340): Conferência só para superuser, em VERMELHO */}
+                {isSuperAdmin && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setConferenceOpen(true)}
+                    className="border-red-500 text-red-700 hover:bg-red-50 text-xs h-9 shrink-0"
+                  >
+                    <ClipboardCheck className="h-4 w-4" /> Conferência
+                  </Button>
+                )}
                 {blocksSummary}
               </div>
 
-              {isLoadingDraft ? (
+              {isInitializing ? (
+                <div className="py-8 flex items-center justify-center text-xs text-[#8C8275] gap-2">
+                  <Loader2 className="h-4 w-4 animate-spin" /> Carregando maleta...
+                </div>
+              ) : isLoadingDraft ? (
                 <div className="py-8 flex items-center justify-center text-xs text-[#8C8275] gap-2">
                   <Loader2 className="h-4 w-4 animate-spin" /> Carregando rascunho salvo...
                 </div>
-              ) : draftItems.length === 0 ? (
+              ) : inStockDraftItems.length === 0 ? (
                 <div className="py-8 text-center text-xs text-[#8C8275]">
                   Nenhuma peça adicionada à maleta ainda. Dispare o leitor ou toque em
                   &ldquo;Adicionar&rdquo;.
                 </div>
               ) : (
-                <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
-                  {draftItems.map((it, idx) => {
-                    // Blocos mais recentes ficam no TOPO da lista (mais recente primeiro)
-                    const loc = locateBlockForItem(blockRecords, draftItems, idx)
-                    const blockPieces =
-                      loc.blockIndex !== null ? blocksState.closedBlocks[loc.blockIndex] : null
-                    const isBlockStart =
-                      blockPieces !== null &&
-                      (idx === 0 ||
-                        locateBlockForItem(blockRecords, draftItems, idx - 1).blockIndex !==
-                          loc.blockIndex)
-                    return (
-                      <Fragment key={it.id}>
-                        {isBlockStart && (
-                          <div
-                            className="flex items-center gap-2 py-1"
-                            role="separator"
-                            aria-label={`Início do ${blockDividerLabel(loc.blockIndex!, blockPieces!)} da maleta`}
-                          >
-                            <span className="h-px flex-1 bg-[#C6A664]/60" />
-                            <span className="text-[10px] font-bold uppercase tracking-wide text-[#7A5C2E] bg-[#F3EAD8] border border-[#C6A664]/50 rounded-full px-2.5 py-0.5 whitespace-nowrap">
-                              {blockDividerLabel(loc.blockIndex!, blockPieces!)}
-                            </span>
-                            <span className="h-px flex-1 bg-[#C6A664]/60" />
-                          </div>
-                        )}
-                        <div className="flex items-center justify-between gap-2.5 p-2.5 rounded-lg bg-[#FDFBF7] border border-[#E5DFD5]/80 text-xs">
+                <>
+                  {/* Cartões de destaque vermelho: peças do rascunho SEM saldo atual */}
+                  {outOfStockDraftItems.length > 0 && (
+                    <div className="space-y-2">
+                      <div
+                        className="flex items-center gap-2 text-[11px] font-bold text-red-800"
+                        role="status"
+                      >
+                        <AlertTriangle className="h-4 w-4 text-red-600" aria-hidden="true" />
+                        {outOfStockDraftItems.length} peça(s) do rascunho sem saldo no estoque geral
+                        — fora da maleta até a reposição:
+                      </div>
+                      {outOfStockDraftItems.map((it) => (
+                        <div
+                          key={`oos-${it.id}`}
+                          className="flex items-center justify-between gap-2.5 p-2.5 rounded-lg bg-red-50 border-2 border-red-400 text-xs"
+                        >
                           {renderPhoto(
                             it.product,
                             it.product.description || it.product.nome_produto || 'Joia',
                           )}
                           <div className="min-w-0 flex-1">
-                            <p className="font-semibold text-[#2D2A26] truncate">
+                            <p className="font-semibold text-red-900 truncate">
                               {getProductFullName(it.product) ||
                                 it.product.description ||
                                 it.product.nome_produto}
                             </p>
-                            <p className="text-[11px] text-[#6B655E] flex items-center gap-1.5 flex-wrap">
-                              <span className="font-mono font-bold text-[#7A5C2E]">
-                                {it.product.code}
-                                {it.product.variacao ? ` — ${it.product.variacao}` : ''}
-                              </span>
+                            <p className="text-[11px] text-red-800 flex items-center gap-1.5 flex-wrap">
+                              <span className="font-mono font-bold">{it.product.code}</span>
+                              {it.product.variacao ? <span>— {it.product.variacao}</span> : null}
+                              <span>•</span>
+                              <span>0 un disponíveis</span>
                               <span>•</span>
                               <span>{formatCurrency(it.selling_price)}/un</span>
                             </p>
                           </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <input
-                              type="number"
-                              min="1"
-                              max={it.product.quantity}
-                              value={it.quantity}
-                              onChange={(e) =>
-                                void changeDraftQty(it.id, parseInt(e.target.value, 10) || 1)
-                              }
-                              className="w-12 h-7 text-center rounded border border-[#E5DFD5] text-xs font-bold bg-white"
-                              aria-label={`Quantidade de ${it.product.code}`}
-                            />
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              onClick={() => void removeDraftItem(it.id)}
-                              className="h-7 w-7 text-[#B3261E] hover:bg-[#B3261E]/10"
-                              aria-label={`Remover ${it.product.code} da maleta`}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => void removeDraftItem(it.id)}
+                            className="h-7 w-7 text-red-800 hover:bg-red-100 shrink-0"
+                            aria-label={`Remover ${it.product.code} sem estoque do rascunho`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
                         </div>
-                      </Fragment>
-                    )
-                  })}
-                </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+                    {inStockDraftItems.map((it, idx) => {
+                      // Blocos mais recentes ficam no TOPO da lista (mais recente primeiro)
+                      const loc = locateBlockForItem(blockRecords, inStockDraftItems, idx)
+                      const blockPieces =
+                        loc.blockIndex !== null ? blocksState.closedBlocks[loc.blockIndex] : null
+                      const isBlockStart =
+                        blockPieces !== null &&
+                        (idx === 0 ||
+                          locateBlockForItem(blockRecords, draftItems, idx - 1).blockIndex !==
+                            loc.blockIndex)
+                      return (
+                        <Fragment key={it.id}>
+                          {isBlockStart && (
+                            <div
+                              className="flex items-center gap-2 py-1"
+                              role="separator"
+                              aria-label={`Início do ${blockDividerLabel(loc.blockIndex!, blockPieces!)} da maleta`}
+                            >
+                              <span className="h-px flex-1 bg-[#C6A664]/60" />
+                              <span className="text-[10px] font-bold uppercase tracking-wide text-[#7A5C2E] bg-[#F3EAD8] border border-[#C6A664]/50 rounded-full px-2.5 py-0.5 whitespace-nowrap">
+                                {blockDividerLabel(loc.blockIndex!, blockPieces!)}
+                              </span>
+                              <span className="h-px flex-1 bg-[#C6A664]/60" />
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between gap-2.5 p-2.5 rounded-lg bg-[#FDFBF7] border border-[#E5DFD5]/80 text-xs">
+                            {renderPhoto(
+                              it.product,
+                              it.product.description || it.product.nome_produto || 'Joia',
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <p className="font-semibold text-[#2D2A26] truncate">
+                                {getProductFullName(it.product) ||
+                                  it.product.description ||
+                                  it.product.nome_produto}
+                              </p>
+                              <p className="text-[11px] text-[#6B655E] flex items-center gap-1.5 flex-wrap">
+                                <span className="font-mono font-bold text-[#7A5C2E]">
+                                  {it.product.code}
+                                  {it.product.variacao ? ` — ${it.product.variacao}` : ''}
+                                </span>
+                                <span>•</span>
+                                <span>{formatCurrency(it.selling_price)}/un</span>
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <input
+                                type="number"
+                                min="1"
+                                max={currentStock[it.product.id] ?? it.product.quantity}
+                                value={it.quantity}
+                                onChange={(e) =>
+                                  void changeDraftQty(it.id, parseInt(e.target.value, 10) || 1)
+                                }
+                                className="w-12 h-7 text-center rounded border border-[#E5DFD5] text-xs font-bold bg-white"
+                                aria-label={`Quantidade de ${it.product.code}`}
+                              />
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                onClick={() => void removeDraftItem(it.id)}
+                                className="h-7 w-7 text-[#B3261E] hover:bg-[#B3261E]/10"
+                                aria-label={`Remover ${it.product.code} da maleta`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          </div>
+                        </Fragment>
+                      )
+                    })}
+                  </div>
+                </>
               )}
 
               <div className="p-3 bg-[#F3EAD8]/40 rounded-xl border border-[#C6A664]/40 space-y-1 text-xs">
@@ -1068,7 +1279,7 @@ export default function ResellerDeliveryPage() {
 
               <Button
                 onClick={() => void handleConfirmDelivery()}
-                disabled={isSubmittingDelivery || draftItems.length === 0}
+                disabled={isSubmittingDelivery || inStockDraftItems.length === 0}
                 className="w-full bg-[#7A5C2E] hover:bg-[#634923] text-white font-medium text-xs h-10 shadow-sm"
               >
                 {isSubmittingDelivery ? (
@@ -1106,7 +1317,7 @@ export default function ResellerDeliveryPage() {
         open={conferenceOpen}
         onClose={() => setConferenceOpen(false)}
         resellerId={resellerId}
-        draftItems={draftItems}
+        draftItems={inStockDraftItems}
       />
     </div>
   )

@@ -13,6 +13,8 @@ import {
   Package,
   ArrowLeft,
   AlertCircle,
+  AlertTriangle,
+  Loader2,
   X,
 } from 'lucide-react'
 import {
@@ -68,6 +70,9 @@ export default function ResellersUnifiedPage() {
   // Overview metrics (all resellers)
   const [allStockItems, setAllStockItems] = useState<ResellerStockItem[]>([])
   const [isLoadingOverview, setIsLoadingOverview] = useState<boolean>(true)
+  // v0.0.340: falha na carga das posses NÃO fica mais silenciosa (antes o catch
+  // engolia o erro e a visão geral exibia zeros como se fossem dados reais).
+  const [overviewError, setOverviewError] = useState<string | null>(null)
 
   // Profile Active Tab: 'deliveries' | 'history_closing' | 'financial' | 'returns' (demais abas migradas para modais e botões contextuais)
   const [profileTab, setProfileTab] = useState<
@@ -148,8 +153,12 @@ export default function ResellersUnifiedPage() {
         try {
           const allStock = await resellerStockService.getAllResellerStockItems('')
           setAllStockItems(allStock)
-        } catch {
-          /* ignore */
+          setOverviewError(null)
+        } catch (err) {
+          console.error('Erro ao carregar as posses de todas as revendedoras:', err)
+          setOverviewError(
+            'Falha ao carregar as posses das revendedoras. Os totais abaixo podem estar incompletos — recarregue a página.',
+          )
         }
       } else if (isReseller && user) {
         try {
@@ -457,10 +466,17 @@ export default function ResellersUnifiedPage() {
                   <p className="text-xs uppercase font-semibold text-[#6B655E]">
                     Peças com Revendedoras
                   </p>
-                  <p className="text-2xl font-bold font-serif text-[#2D2A26] mt-1">
-                    {grandTotalPieces}{' '}
-                    <span className="text-sm font-normal text-[#6B655E]">unidades</span>
-                  </p>
+                  {isLoadingOverview ? (
+                    <div className="flex items-center gap-2 mt-1">
+                      <Loader2 className="h-4 w-4 animate-spin text-[#7A5C2E]" />
+                      <span className="text-sm text-[#6B655E]">Carregando...</span>
+                    </div>
+                  ) : (
+                    <p className="text-2xl font-bold font-serif text-[#2D2A26] mt-1">
+                      {grandTotalPieces}{' '}
+                      <span className="text-sm font-normal text-[#6B655E]">unidades</span>
+                    </p>
+                  )}
                 </div>
                 <div className="p-3 rounded-xl bg-[#F3EAD8] text-[#7A5C2E]">
                   <Boxes className="h-6 w-6" />
@@ -474,9 +490,16 @@ export default function ResellersUnifiedPage() {
                   <p className="text-xs uppercase font-semibold text-[#6B655E]">
                     Valor Total em Posse (R$)
                   </p>
-                  <p className="text-2xl font-bold font-serif text-[#7A5C2E] mt-1">
-                    {formatCurrency(grandTotalValue)}
-                  </p>
+                  {isLoadingOverview ? (
+                    <div className="flex items-center gap-2 mt-1">
+                      <Loader2 className="h-4 w-4 animate-spin text-[#7A5C2E]" />
+                      <span className="text-sm text-[#6B655E]">Carregando...</span>
+                    </div>
+                  ) : (
+                    <p className="text-2xl font-bold font-serif text-[#7A5C2E] mt-1">
+                      {formatCurrency(grandTotalValue)}
+                    </p>
+                  )}
                 </div>
                 <div className="p-3 rounded-xl bg-[#2E7D4F]/10 text-[#2E7D4F]">
                   <DollarSign className="h-6 w-6" />
@@ -484,6 +507,16 @@ export default function ResellersUnifiedPage() {
               </CardContent>
             </Card>
           </div>
+
+          {overviewError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 p-3 rounded-xl bg-red-50 border border-red-300 text-red-900 text-xs font-semibold"
+            >
+              <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+              <span>{overviewError}</span>
+            </div>
+          )}
 
           {/* Busca da revendedora */}
           <div className="relative">
@@ -552,16 +585,20 @@ export default function ResellersUnifiedPage() {
 
                     <div className="grid grid-cols-3 gap-2 mt-3 text-center">
                       <div className="rounded-xl bg-[#FDFBF7] border border-[#E5DFD5]/70 py-2">
-                        <p className="text-sm font-bold text-[#2D2A26]">{piecesCount}</p>
+                        <p className="text-sm font-bold text-[#2D2A26]">
+                          {isLoadingOverview ? '—' : piecesCount}
+                        </p>
                         <p className="text-[10px] text-[#6B655E]">peças</p>
                       </div>
                       <div className="rounded-xl bg-[#FDFBF7] border border-[#E5DFD5]/70 py-2">
-                        <p className="text-sm font-bold text-[#2D2A26]">{distinctProducts}</p>
+                        <p className="text-sm font-bold text-[#2D2A26]">
+                          {isLoadingOverview ? '—' : distinctProducts}
+                        </p>
                         <p className="text-[10px] text-[#6B655E]">modelos</p>
                       </div>
                       <div className="rounded-xl bg-[#FDFBF7] border border-[#E5DFD5]/70 py-2">
                         <p className="text-sm font-bold text-[#7A5C2E]">
-                          {formatCurrency(totalValue)}
+                          {isLoadingOverview ? '—' : formatCurrency(totalValue)}
                         </p>
                         <p className="text-[10px] text-[#6B655E]">valor</p>
                       </div>

@@ -53,7 +53,7 @@ export interface BlocksPosition {
 }
 
 /** Registros ordenados por seq, tolerando entrada não-array (defesa extra). */
-function sortedRecords(records: BlockRecord[] | null | undefined): BlockRecord[] {
+export function sortedRecords(records: BlockRecord[] | null | undefined): BlockRecord[] {
   const list = Array.isArray(records) ? records : []
   return [...list].sort((a, b) => (Number(a?.seq) || 0) - (Number(b?.seq) || 0))
 }
@@ -128,6 +128,42 @@ function consumeRealPieces(
     }
   }
   return real
+}
+
+/**
+ * Ordena a lista da maleta (mais-recente-primeiro) de forma coerente com a
+ * pertenças das peças aos blocos: itens SEM bloco primeiro (topo, ordem atual),
+ * seguidos dos blocos do mais antigo para o mais recente — o mesmo critério da
+ * divisória. Itens de um mesmo bloco ficam agrupados e contíguos, eliminando a
+ * contradição entre pertenças por piece_ids e posição física no rascunho.
+ * Itens com quantity > 1 nunca são divididos: seguem juntos no primeiro bloco
+ * que contenha o produto (ou no topo, se não pertencer a nenhum).
+ */
+export function sortDraftItemsForBlocks<T>(
+  items: T[],
+  blockRecords: BlockRecord[] | null | undefined,
+): T[] {
+  const sorted = sortedRecords(blockRecords)
+  const blockIds = blockIdLists(sorted)
+  if (blockIds.length === 0) return items
+  const getPid = (it: T) =>
+    (it as unknown as { product?: { id?: string } } | null)?.product?.id || ''
+  const noBlock: T[] = []
+  const grouped: T[][] = blockIds.map(() => [])
+  for (const it of items) {
+    const pid = getPid(it)
+    let target = -1
+    for (let b = blockIds.length - 1; b >= 0; b--) {
+      if (blockIds[b].includes(pid)) {
+        target = b
+        break
+      }
+    }
+    if (target < 0) noBlock.push(it)
+    else grouped[target].push(it)
+  }
+  // Sem bloco no topo; blocos do mais antigo (índice 0) para o mais recente.
+  return [...noBlock, ...grouped.flat()]
 }
 
 /**

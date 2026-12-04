@@ -19,13 +19,17 @@ export const resellerStockService = {
     return list
   },
 
-  // Obter todos os itens (inclusive saldo 0) para conferência/devolução
+  // Obter todos os itens (inclusive saldo 0) para conferência/devolução.
+  // ID vazio = SEM filtro: busca as posses de TODAS as revendedoras (visão geral).
   async getAllResellerStockItems(resellerId: string) {
-    const list = await pb.collection('reseller_stock_items').getFullList<ResellerStockItem>({
-      filter: `reseller = '${resellerId}'`,
+    const options: Record<string, unknown> = {
       sort: '-quantity',
       expand: 'product,product.type,product.material,product.size',
-    })
+    }
+    if (resellerId) {
+      options.filter = `reseller = '${resellerId}'`
+    }
+    const list = await pb.collection('reseller_stock_items').getFullList<ResellerStockItem>(options)
     return list
   },
 

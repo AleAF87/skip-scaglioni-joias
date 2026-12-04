@@ -1,4 +1,4 @@
-import { BlockRecord } from '@/services/deliveryBlocksService'
+import { BlockRecord, sortedRecords } from '@/services/deliveryBlocksService'
 
 /**
  * Retrato (snapshot) dos blocos da montagem, gravado NA maleta
@@ -25,8 +25,7 @@ export interface DeliveryBlocksSnapshot {
 export function buildDeliveryBlocksSnapshotFromRecords(
   records: BlockRecord[],
 ): DeliveryBlocksSnapshot[] {
-  return [...records]
-    .sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0))
+  return sortedRecords(records)
     .map((r, idx) => {
       const pieceIds = Array.isArray(r.piece_ids) ? r.piece_ids.filter((x): x is string => !!x) : []
       // Bloco antigo (modelo legado): sem lista de IDs, mantém a contagem do
