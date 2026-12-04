@@ -154,26 +154,50 @@ export const productCreationService = {
    * Enviadas ao backend como query params (skuTipo/skuMetal) — o backend é a
    * fonte da geração (criação E edição de produtos).
    */
+  /**
+   * Ordem de derivação (v0.0.334): a PRIMEIRA categoria de CADA grupo, na ordem
+   * de seleção — não mais pela marcação is_principal (que marca só a primeira
+   * geral e deixava o material vazio quando TIPO era marcado primeiro).
+   * Categoria com grupo vazio NÃO deriva nada.
+   */
+  deriveGroupFirsts(categoriaIds: string[], categories: ProductCategory[]) {
+    let tipo = ''
+    let metal = ''
+    for (const catId of categoriaIds || []) {
+      const cat = categories.find((c) => c.id === catId)
+      if (!cat) continue
+      const group = (cat.group || '').trim().toLowerCase()
+      if (group === 'tipo' && !tipo) tipo = (cat.name || '').trim()
+      if (group === 'metal' && !metal) metal = (cat.name || '').trim()
+    }
+    return { grupoTipo, grupoMetal, tipo, metal }
+  },
+
   deriveSkuHints(
     categoriaIds: string[],
     categories: ProductCategory[],
   ): { tipo: string; metal: string } {
-    const hints = { tipo: '', metal: '' }
-    if (!categoriaIds || categoriaIds.length === 0) return hints
-    for (const catId of categoriaIds) {
-      const cat = categories.find((c) => c.id === catId)
-      if (!cat) continue
-      const group = (cat.group || '').trim()
-      const isMetal =
-        group === 'metal' ||
-        (!group && /^(PRATA|OURO|RODIO|RÓDIO|AÇO|ACO|INOX|BANHO|DOURAD)/i.test(cat.name || ''))
-      if (isMetal && !hints.metal) {
-        hints.metal = (cat.name || '').trim()
-      } else if (!isMetal && !hints.tipo) {
-        hints.tipo = (cat.name || '').trim()
+    const firsts = this.deriveGroupFirsts(categoriaIds, categories)
+    // Compatibilidade legada: quando os grupos não estão preenchidos nas
+    // categorias, cai no heurístico antigo (não-metal = tipo, metal pelo nome).
+    if (!firsts.tipo && !firsts.metal) {
+      const hints = { tipo: '', metal: '' }
+      for (const catId of categoriaIds || []) {
+        const cat = categories.find((c) => c.id === catId)
+        if (!cat) continue
+        const group = (cat.group || '').trim()
+        const isMetal =
+          group === 'metal' ||
+          (!group && /^(PRATA|OURO|RODIO|RÓDIO|AÇO|ACO|INOX|BANHO|DOURAD)/i.test(cat.name || ''))
+        if (isMetal && !hints.metal) {
+          hints.metal = (cat.name || '').trim()
+        } else if (!isMetal && !hints.tipo) {
+          hints.tipo = (cat.name || '').trim()
+        }
       }
+      return hints
     }
-    return hints
+    return { tipo: firsts.tipo, metal: firsts.metal }
   },
 
   /**

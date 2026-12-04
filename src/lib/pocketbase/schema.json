@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-01T17:43:53.052Z",
+  "generatedAt": "2026-12-04T00:47:33.089Z",
   "collections": [
     {
       "name": "users",
@@ -2887,6 +2887,62 @@
         {
           "name": "piece_ids",
           "type": "json",
+          "required": false,
+          "system": false
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "name": "excluidos",
+      "type": "base",
+      "apiRules": {
+        "list": null,
+        "view": null,
+        "create": null,
+        "update": null,
+        "delete": null
+      },
+      "fields": [
+        {
+          "name": "product_id",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "code",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "nome",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "dados",
+          "type": "json",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "fotos",
+          "type": "json",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "categorias",
+          "type": "json",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "excluido_por",
+          "type": "text",
           "required": false,
           "system": false
         }

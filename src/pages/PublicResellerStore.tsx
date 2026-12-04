@@ -73,7 +73,11 @@ export default function PublicResellerStore() {
   const filteredItems = stockItems.filter((it) => {
     const prod = it.expand?.product
     if (!prod) return false
+    // Nome exibido = nome_produto com fallback para description (podem divergir);
+    // a busca precisa achar pelo nome que o usuário VÊ na tela.
+    const displayName = (prod.nome_produto || '').trim() || prod.description || ''
     const matchSearch =
+      displayName.toLowerCase().includes(search.toLowerCase()) ||
       prod.description.toLowerCase().includes(search.toLowerCase()) ||
       prod.code.toLowerCase().includes(search.toLowerCase())
 
