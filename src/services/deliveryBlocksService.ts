@@ -65,6 +65,13 @@ function blockPieceIds(r: BlockRecord | null | undefined): string[] {
   return Array.isArray(r.piece_ids) ? r.piece_ids.filter((x): x is string => !!x) : []
 }
 
+/** Compara duas listas de IDs elemento a elemento (ordem importa). */
+function sameIdList(a: string[] | undefined, b: string[] | undefined): boolean {
+  const x = Array.isArray(a) ? a : []
+  const y = Array.isArray(b) ? b : []
+  return x.length === y.length && x.every((v, i) => v === y[i])
+}
+
 /** IDs por bloco, ordem de criação (0-based = índice do array). */
 function blockIdLists(records: BlockRecord[] | null | undefined): string[][] {
   return sortedRecords(records).map(blockPieceIds)
@@ -98,6 +105,29 @@ function realPieceCounts(records: BlockRecord[], draftItemIds: string[]): number
     }
     return count
   })
+}
+
+/**
+ * Consumência compartilhada entre blocos: quantas ocorrências de cada ID
+ * ainda existem na maleta depois do que os blocos anteriores (ordem de
+ * criação) já consumiram. Usada pela rotina de consistência para aparar a
+ * lista de cada bloco às peças REAIS que lhe cabem.
+ */
+function consumeRealPieces(
+  ids: string[],
+  available: Map<string, number>,
+  consumed: Map<string, number>,
+): string[] {
+  const real: string[] = []
+  for (const id of ids) {
+    const have = available.get(id) || 0
+    const used = consumed.get(id) || 0
+    if (used < have) {
+      consumed.set(id, used + 1)
+      real.push(id)
+    }
+  }
+  return real
 }
 
 /**
@@ -289,6 +319,64 @@ export const deliveryBlocksService = {
       }
     }
     return buildBlocksState(after, draftItemIds)
+  },
+
+  /**
+   * Rotina de consistência (v0.0.339): roda SEMPRE ao abrir a maleta.
+   *
+   * 1. Varre o rascunho (peças reais) e os registros de blocos e deriva a
+   *    pertença de cada bloco pelas suas `piece_ids` cruzadas com as peças
+   *    REAIS da maleta (por ocorrências, na ordem de criação dos blocos).
+   * 2. Remove do bloco as IDs que não existem mais na maleta; bloco que fica
+   *    SEM peça real é APAGADO (ex.: os "0 peça(s)" fantasma gravados).
+   * 3. Bloco legado (só com `pieces`, sem lista de IDs) é tratado pela
+   *    contagem antiga — e apagado quando essa contagem não corresponde a
+   *    peças reais da maleta (maleta vazia ou contagem maior que a lista).
+   * 4. NUNCA toca no rascunho: só blocos são limpos, e os restantes são
+   *    RENUMERADOS (seq = 1, 2, 3…) e persistidos no PocketBase — o quadro, a
+   *    Lista de Separação e o blocks_snapshot passam a refletir a realidade.
+   *
+   * Retorna os registros corrigidos (para o estado local da página).
+   */
+  async consolidate(resellerId: string, draftItemIds: string[] = []): Promise<BlockRecord[]> {
+    const records = sortedRecords(await this.listRecords(resellerId))
+    if (records.length === 0) return []
+    const totalReal = draftItemIds.length
+
+    const available = new Map<string, number>()
+    for (const id of draftItemIds) available.set(id, (available.get(id) || 0) + 1)
+    const consumed = new Map<string, number>()
+
+    const kept: BlockRecord[] = []
+    for (const r of records) {
+      const ids = blockPieceIds(r)
+      if (ids.length > 0) {
+        // Modelo novo: mantém somente as IDs que ainda existem na maleta.
+        const real = consumeRealPieces(ids, available, consumed)
+        if (real.length > 0) kept.push({ ...r, piece_ids: real })
+        else await pb.collection('delivery_blocks').delete(r.id)
+      } else {
+        // Legado: contagem do modelo antigo — vale somente se a maleta ainda
+        // tem peças reais suficientes para ela fazer sentido.
+        const legacy = Math.max(0, Math.floor(Number(r?.pieces) || 0))
+        if (legacy > 0 && totalReal >= legacy) kept.push(r)
+        else await pb.collection('delivery_blocks').delete(r.id)
+      }
+    }
+
+    // Renumeração + persistência somente do que de fato mudou.
+    for (let i = 0; i < kept.length; i++) {
+      const r = kept[i]
+      const patch: Partial<BlockRecord> = {}
+      if ((Number(r.seq) || 0) !== i + 1) patch.seq = i + 1
+      const original = records.find((o) => o.id === r.id)
+      if (!sameIdList(original?.piece_ids, r.piece_ids)) patch.piece_ids = r.piece_ids
+      r.seq = i + 1
+      if (patch.seq !== undefined || patch.piece_ids !== undefined) {
+        await pb.collection('delivery_blocks').update<BlockRecord>(r.id, patch)
+      }
+    }
+    return kept
   },
 
   /** Apaga todos os blocos da revendedora (entrega concluída / nova montagem). */

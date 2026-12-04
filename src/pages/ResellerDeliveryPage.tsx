@@ -196,19 +196,38 @@ export default function ResellerDeliveryPage() {
       } catch {
         /* posse é informativa — falha silenciosa */
       }
+      // Rascunho (peças reais da maleta) — carregado ANTES da rotina de
+      // consistência dos blocos, que depende das peças para cruzar pertenças.
+      let draftLoaded = false
+      let loadedDrafts: DraftBasketItem[] = []
       try {
         const drafts = await deliveryDraftService.list(resellerId)
+        loadedDrafts = drafts
+        draftLoaded = true
         if (!cancelled) setDraftItems(drafts)
       } catch {
         if (!cancelled) toast.error('Não foi possível carregar o rascunho salvo da maleta.')
       } finally {
         if (!cancelled) setIsLoadingDraft(false)
       }
+      // Rotina de consistência (v0.0.339): roda SEMPRE na abertura da maleta.
+      // Aparar/remove blocos inconsistentes (IDs que não existem mais nas peças
+      // reais, "0 peça(s)" fantasma, legado sem correspondência) e renumera os
+      // restantes — NUNCA apaga o rascunho em si. Só roda com o rascunho
+      // carregado: falha de rede no rascunho não pode limpar blocos válidos.
       try {
-        const recs = await deliveryBlocksService.listRecords(resellerId)
-        if (!cancelled) setBlockRecords(recs)
+        if (draftLoaded) {
+          const draftIds = loadedDrafts.flatMap((it) =>
+            Array<string>(it.quantity).fill(it.product.id),
+          )
+          const recs = await deliveryBlocksService.consolidate(resellerId, draftIds)
+          if (!cancelled) setBlockRecords(recs)
+        } else {
+          const recs = await deliveryBlocksService.listRecords(resellerId)
+          if (!cancelled) setBlockRecords(recs)
+        }
       } catch (err) {
-        console.error('Erro ao carregar blocos da maleta:', err)
+        console.error('Erro ao carregar/consistir blocos da maleta:', err)
         if (!cancelled) toast.error('Não foi possível carregar os blocos salvos desta maleta.')
       }
       await loadAvailableProducts()
