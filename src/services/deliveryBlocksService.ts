@@ -11,14 +11,22 @@ import pb from '@/lib/pocketbase/client'
  *
  * A lista da maleta é mais-recente-primeiro: o TOPO da lista são as peças
  * ainda sem bloco, seguidas dos blocos do mais recente (última `seq`) para o
- * mais antigo (`seq` 1). As peças do bloco N são a faixa cumulativa da lista
- * (ver locateBlockForItem).
+ * mais antigo (`seq` 1).
+ *
+ * Modelo de pertença (v0.0.338): TODO bloco é definido pela sua lista
+ * `piece_ids` cruzada com as peças REAIS da maleta. A contagem de um bloco é
+ * o número de ocorrências dos seus IDs entre as peças reais — logo, peça
+ * deletada tira do bloco certo (por ID, contando ocorrências para itens
+ * repetidos), peça que não existe mais não retém contagem fantasma e, se a
+ * maleta esvazia, todos os blocos ficam zerados. Peças lançadas após o
+ * último corte ficam explicitamente fora de qualquer bloco.
  */
 
+/** Estado derivado e já cruzado com as peças reais da maleta. */
 export interface DeliveryBlocksState {
-  /** Quantidade de peças de cada bloco já fechado, na ordem de criação. */
+  /** Quantidade REAL de peças de cada bloco (ordem de criação, 0-based). */
   closedBlocks: number[]
-  /** Peças lançadas desde o último corte (bloco em aberto / andamento). */
+  /** Legado: nunca usado — peças fora de bloco não pertencem a bloco nenhum. */
   openBlockPieces: number
 }
 
@@ -33,7 +41,7 @@ export interface BlockRecord {
 export interface BlocksPosition {
   /** Peças ainda sem bloco (topo da lista, acima de todas as divisórias). */
   unblockCount: number
-  /** Índice do bloco na lista `closedBlocks` (0-based) em que a peça está. */
+  /** Índice do bloco (0-based, ordem de criação) em que a peça está, ou null. */
   blockIndex: number | null
 }
 
@@ -41,42 +49,151 @@ function blockPieceIds(r: BlockRecord): string[] {
   return Array.isArray(r.piece_ids) ? r.piece_ids.filter((x): x is string => !!x) : []
 }
 
+/** IDs por bloco, ordem de criação (0-based = índice do array). */
+function blockIdLists(records: BlockRecord[]): string[][] {
+  return [...records].sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0)).map(blockPieceIds)
+}
+
 /**
- * Localiza a peça de índice `itemIndex` (na lista mais-recente-primeiro) dentro
- * dos blocos: acima do primeiro corte ficam as peças sem bloco; depois vêm os
- * blocos do mais recente para o mais antigo.
+ * Conta, para cada bloco, quantas de suas peças EXISTEM na maleta atual
+ * (draftItemIds = IDs dos produtos na lista real, uma entrada por unidade).
+ * É a contagem exibida: bloco cujas peças saíram da maleta fica zerado.
  */
-export function locateBlockForItem(state: DeliveryBlocksState, itemIndex: number): BlocksPosition {
-  const positionFromEnd = itemIndex // topo = 0 = fim do lançamento
-  let cursor = positionFromEnd // consumo a partir do topo (sem bloco)
-  const unblock = state.openBlockPieces
-  if (cursor < unblock) return { unblockCount: unblock, blockIndex: null }
-  cursor -= unblock
-  // Blocos do mais recente para o mais antigo
-  for (let i = state.closedBlocks.length - 1; i >= 0; i--) {
-    const pieces = state.closedBlocks[i]
-    if (cursor < pieces) return { unblockCount: unblock, blockIndex: i }
-    cursor -= pieces
+function realPieceCounts(blockIds: string[][], draftItemIds: string[]): number[] {
+  const available = new Map<string, number>()
+  for (const id of draftItemIds) available.set(id, (available.get(id) || 0) + 1)
+  const consumed = new Map<string, number>()
+  return blockIds.map((ids) => {
+    let count = 0
+    for (const id of ids) {
+      const have = available.get(id) || 0
+      const used = consumed.get(id) || 0
+      if (used < have) {
+        consumed.set(id, used + 1)
+        count += 1
+      }
+    }
+    return count
+  })
+}
+
+/**
+ * Estado derivado dos registros de bloco cruzado com as peças reais da maleta
+ * (draftItemIds: uma entrada por unidade, em qualquer ordem).
+ */
+export function buildBlocksState(
+  records: BlockRecord[],
+  draftItemIds: string[],
+): DeliveryBlocksState {
+  return {
+    closedBlocks: realPieceCounts(blockIdLists(records), draftItemIds),
+    openBlockPieces: 0,
   }
-  // Passou de todos os blocos: peça mais antiga que qualquer corte → sem bloco
-  return { unblockCount: unblock, blockIndex: null }
+}
+
+/**
+ * Localiza a peça de índice `itemIndex` (na lista mais-recente-primeiro) nos
+ * blocos, pela pertença REAL: percorre a lista da maleta do topo (sem bloco)
+ * para o fim consumindo as ocorrências de cada bloco, do mais recente para o
+ * mais antigo. Itens de quantity > 1 contam como várias ocorrências seguidas.
+ */
+export function locateBlockForItem(
+  records: BlockRecord[],
+  draftItems: { product: { id: string }; quantity: number }[],
+  itemIndex: number,
+): BlocksPosition {
+  const blockIds = blockIdLists(records)
+  const counts = realPieceCounts(
+    blockIds,
+    draftItems.map((it) => it.product?.id || ''),
+  )
+
+  // Consumo por bloco, do mais recente para o mais antigo, sobre a lista real.
+  // remaining[block] = ocorrências daquele bloco ainda não alocadas.
+  const remaining = [...counts]
+  const itemBlock: (number | null)[] = draftItems.map(() => null)
+  for (let b = blockIds.length - 1; b >= 0; b--) {
+    for (let i = 0; i < draftItems.length && remaining[b] > 0; i++) {
+      const pid = draftItems[i]?.product?.id || ''
+      if (!pid) continue
+      if (!blockIds[b].includes(pid)) continue
+      // Ocorrências deste produto já alocadas em blocos MAIS NOVOS ou acima
+      // desta posição: uma ocorrência só entra neste bloco se ainda sobra.
+      itemBlock[i] = b
+      remaining[b] -= 1
+    }
+  }
+
+  // itemBlock agora marca cada peça real com seu bloco (ou null). O `remaining`
+  // que não couber (produto não está mais na maleta) simplesmente não alocou.
+  // Recalcula corretamente: alocação gulosa do mais novo para o mais antigo
+  // respeitando a ordem — primeiro consumo as ocorrências mais recentes.
+  const allocated = new Map<string, number>()
+  itemBlock.fill(null)
+  const remaining2 = [...counts]
+  for (let i = 0; i < draftItems.length; i++) {
+    const pid = draftItems[i]?.product?.id || ''
+    if (!pid) continue
+    for (let b = blockIds.length - 1; b >= 0; b--) {
+      if (remaining2[b] > 0 && blockIds[b].includes(pid)) {
+        itemBlock[i] = b
+        remaining2[b] -= 1
+        allocated.set(pid, (allocated.get(pid) || 0) + 1)
+        break
+      }
+    }
+  }
+
+  const unblock = itemBlock.filter((b) => b === null).length
+  const blockIndex = itemBlock[itemIndex] ?? null
+  return { unblockCount: unblock, blockIndex }
+}
+
+/**
+ * Linhas de divisória de cada bloco na lista mais-recente-primeiro: para cada
+ * bloco (ordem de criação), o ÍNDICE na lista da maleta onde ele começa —
+ * derivado da mesma alocação por piece_ids (peças via "focar bloco" entram
+ * onde foram inseridas e o divisor aparece na posição real).
+ */
+export function locateBlockDividers(
+  records: BlockRecord[],
+  draftItems: { product: { id: string }; quantity: number }[],
+): (number | null)[] {
+  const blockIds = blockIdLists(records)
+  const counts = realPieceCounts(
+    blockIds,
+    draftItems.map((it) => it.product?.id || ''),
+  )
+  const itemBlock: (number | null)[] = draftItems.map(() => null)
+  const remaining = [...counts]
+  for (let i = 0; i < draftItems.length; i++) {
+    const pid = draftItems[i]?.product?.id || ''
+    if (!pid) continue
+    for (let b = blockIds.length - 1; b >= 0; b--) {
+      if (remaining[b] > 0 && blockIds[b].includes(pid)) {
+        itemBlock[i] = b
+        remaining[b] -= 1
+        break
+      }
+    }
+  }
+  // Primeiro índice de cada bloco na lista (ou null quando o bloco está vazio).
+  const dividers: (number | null)[] = blockIds.map(() => null)
+  for (let i = draftItems.length - 1; i >= 0; i--) {
+    const b = itemBlock[i]
+    if (b !== null) dividers[b] = i
+  }
+  return dividers
 }
 
 export function totalClosedPieces(state: DeliveryBlocksState): number {
   return state.closedBlocks.reduce((a, b) => a + b, 0)
 }
 
-/**
- * Remove a peça de índice `itemIndex` (na lista mais-recente-primeiro) do bloco
- * em que ela está — uma ocorrência por unidade removida da maleta. `draftItems`
- * é a lista ANTES da remoção, para mapear o índice até o bloco. Bloco que fica
- * vazio é APAGADO e os demais são RENUMERADOS (seq = 1, 2, 3…). Persistido no
- * PocketBase; retorna o novo estado.
- */
 export const deliveryBlocksService = {
   /** Carrega os blocos fechados da revendedora (ordem de criação). */
-  async get(resellerId: string): Promise<DeliveryBlocksState> {
-    return toState(await this.listRecords(resellerId))
+  async get(resellerId: string, draftItemIds: string[] = []): Promise<DeliveryBlocksState> {
+    return buildBlocksState(await this.listRecords(resellerId), draftItemIds)
   },
 
   async listRecords(resellerId: string): Promise<BlockRecord[]> {
@@ -87,7 +204,11 @@ export const deliveryBlocksService = {
   },
 
   /** Fecha um bloco com a LISTA de IDs das peças lançadas desde o último corte. */
-  async addBlock(resellerId: string, pieceIds: string[]): Promise<DeliveryBlocksState> {
+  async addBlock(
+    resellerId: string,
+    pieceIds: string[],
+    draftItemIds: string[] = [],
+  ): Promise<DeliveryBlocksState> {
     const existing = await this.listRecords(resellerId)
     const nextSeq = existing.reduce((max, r) => Math.max(max, Number(r.seq) || 0), 0) + 1
     await pb.collection('delivery_blocks').create<BlockRecord>({
@@ -96,10 +217,13 @@ export const deliveryBlocksService = {
       seq: nextSeq,
       piece_ids: pieceIds,
     })
-    return toState([
-      ...existing,
-      { id: 'new', reseller: resellerId, owner: '', seq: nextSeq, piece_ids: pieceIds },
-    ])
+    return buildBlocksState(
+      [
+        ...existing,
+        { id: 'new', reseller: resellerId, owner: '', seq: nextSeq, piece_ids: pieceIds },
+      ],
+      draftItemIds,
+    )
   },
 
   /** Coloca o ID da peça lida no bloco-alvo (0-based, ordem de criação). */
@@ -107,56 +231,51 @@ export const deliveryBlocksService = {
     resellerId: string,
     blockIndex: number,
     productId: string,
+    draftItemIds: string[] = [],
   ): Promise<DeliveryBlocksState> {
     const records = await this.listRecords(resellerId)
-    if (records.length === 0) return toState(records)
+    if (records.length === 0) return buildBlocksState(records, draftItemIds)
     const target = records[Math.min(Math.max(blockIndex, 0), records.length - 1)]
     const ids = blockPieceIds(target)
     ids.push(productId)
     await pb.collection('delivery_blocks').update<BlockRecord>(target.id, { piece_ids: ids })
-    return toState([...records.filter((r) => r.id !== target.id), { ...target, piece_ids: ids }])
+    return buildBlocksState(
+      [...records.filter((r) => r.id !== target.id), { ...target, piece_ids: ids }],
+      draftItemIds,
+    )
   },
 
-  /** Tira uma ocorrência do produto do bloco em que a peça estava. */
+  /**
+   * Tira UMA ocorrência do produto do bloco em que a peça estava. `blockIndex`
+   * é o bloco devolvido por locateBlockForItem (pertença real por ID, contando
+   * ocorrências — remover 1 de 2 cópias só tira 1). Bloco que fica vazio é
+   * APAGADO e os demais são RENUMERADOS (seq = 1, 2, 3…). Persistido no
+   * PocketBase; retorna o novo estado.
+   */
   async removeItemPiece(
     resellerId: string,
     blockIndex: number,
-    itemIndex: number,
-    draftItemsBeforeRemoval: { product: { id: string } }[],
+    productId: string,
+    draftItemIds: string[] = [],
   ): Promise<DeliveryBlocksState> {
     const records = await this.listRecords(resellerId)
-    if (records.length === 0) return toState(records)
-    // Quantas ocorrências do produto vêm ANTES deste item na faixa do bloco.
-    const productId = draftItemsBeforeRemoval[itemIndex]?.product?.id
-    if (!productId) return toState(records)
-    const occurrencesBefore = draftItemsBeforeRemoval
-      .slice(0, itemIndex)
-      .filter((it) => it.product?.id === productId).length
+    if (records.length === 0) return buildBlocksState(records, draftItemIds)
+    if (!productId) return buildBlocksState(records, draftItemIds)
 
-    const sorted = [...records].sort((a, b) => a.seq - b.seq)
+    const sorted = [...records].sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0))
     const target = sorted[Math.min(Math.max(blockIndex, 0), sorted.length - 1)]
     const ids = blockPieceIds(target)
-    // Retira a (occurrencesBefore + 1)-ésima ocorrência do produto no bloco.
-    let seen = -1
-    const nextIds: string[] = []
-    let removed = false
-    for (const id of ids) {
-      if (!removed && id === productId) {
-        seen += 1
-        if (seen === occurrencesBefore) {
-          removed = true
-          continue
-        }
-      }
-      nextIds.push(id)
-    }
-    if (removed) {
+    // Retira a primeira ocorrência do produto no bloco (a mais antiga): como a
+    // contagem por ocorrências é simétrica, qualquer uma serve.
+    const pos = ids.indexOf(productId)
+    if (pos >= 0) {
+      const nextIds = [...ids.slice(0, pos), ...ids.slice(pos + 1)]
       await pb.collection('delivery_blocks').update<BlockRecord>(target.id, {
         piece_ids: nextIds,
       })
-    }
-    if (nextIds.length === 0) {
-      await pb.collection('delivery_blocks').delete(target.id)
+      if (nextIds.length === 0) {
+        await pb.collection('delivery_blocks').delete(target.id)
+      }
     }
     // Renumeração: todos os blocos restantes, em ordem, recebem seq = 1, 2, 3…
     const after = await this.listRecords(resellerId)
@@ -165,7 +284,7 @@ export const deliveryBlocksService = {
         await pb.collection('delivery_blocks').update<BlockRecord>(after[i].id, { seq: i + 1 })
       }
     }
-    return toState(after)
+    return buildBlocksState(after, draftItemIds)
   },
 
   /** Apaga todos os blocos da revendedora (entrega concluída / nova montagem). */
@@ -175,12 +294,4 @@ export const deliveryBlocksService = {
       await pb.collection('delivery_blocks').delete(rec.id)
     }
   },
-}
-
-function toState(records: BlockRecord[]): DeliveryBlocksState {
-  const sorted = [...records].sort((a, b) => a.seq - b.seq)
-  return {
-    closedBlocks: sorted.map((r) => blockPieceIds(r).length),
-    openBlockPieces: 0,
-  }
 }
