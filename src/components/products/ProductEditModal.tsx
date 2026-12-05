@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Product, Brand, ProductCategory } from '@/types'
+import { Product } from '@/types'
 import { productCreationService, GalleryImageItem } from '@/services/productCreationService'
-import { productService } from '@/services/productService'
 import pb from '@/lib/pocketbase/client'
 import { getFileUrl } from '@/lib/formatters'
 import { ProductForm, ProductFormHandle } from '@/components/products/ProductForm'

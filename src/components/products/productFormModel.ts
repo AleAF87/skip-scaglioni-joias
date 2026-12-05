@@ -86,18 +86,18 @@ export function buildProductFormValuesFromProduct(
       ? ''
       : Number(v)
   const bool = (v: unknown) => v === true || v === 'true'
-  return {
+  const values: ProductFormValues = {
     ...emptyProductFormValues(),
     produtoId: product.produto_id || '',
     nomeProduto: product.nome_produto || product.description || '',
     marcaId: product.marca_id || '',
     fornecedor: (product as any).fornecedor || '',
-    categoriaIds: [],
+    categoriaIds: preloaded?.categoriaIds ?? [],
     description: product.description || '',
     custoUnitario: num(product.custo_unitario),
     precoVenda: num(product.selling_price),
     precoPromocional: num(product.preco_promocional),
-    galleryImages: [],
+    galleryImages: preloaded?.galleryImages ?? [],
     alturaCm: num((product as any).altura_cm),
     larguraCm: num((product as any).largura_cm),
     comprimentoCm: num((product as any).comprimento_cm),
@@ -108,10 +108,6 @@ export function buildProductFormValuesFromProduct(
     slug: product.slug || '',
     hasVariations: (preloaded?.variations.length ?? 0) > 0,
     variations: preloaded?.variations ?? [],
-  }
-  if (preloaded) {
-    values.categoriaIds = preloaded.categoriaIds
-    values.galleryImages = preloaded.galleryImages
   }
   return values
 }
