@@ -3,7 +3,8 @@ import {
   CreateProductPayload,
   GalleryImageItem,
 } from '@/services/productCreationService'
-import { Product } from '@/types'
+import { Product, ProductImage } from '@/types'
+import { getFileUrl } from '@/lib/formatters'
 
 /**
  * Estado do ProductForm (números guardados como TEXTO digitado quando vazios,
@@ -157,4 +158,59 @@ export function buildPriceHistoryInput(values: ProductFormValues): {
     oldCost: 0,
     newCost: values.custoUnitario === '' ? undefined : Number(values.custoUnitario),
   }
+}
+
+/**
+ * Monta a galeria inicial do modo edição: capa do produto (photos[0]/image_url)
+ * + fotos dos registros product_images, DEDUPLICADAS — quando a mesma foto está
+ * gravada na capa E em product_images (mesmo arquivo/URL), entra UMA vez só,
+ * com o selo PRINCIPAL apenas na capa real. Fotos distintas continuam todas.
+ */
+export function buildExistingGalleryFromProduct(
+  product: Product,
+  images: ProductImage[],
+): GalleryImageItem[] {
+  // Chave de comparação: último segmento da URL, sem querystring
+  const photoKey = (url: string): string => {
+    const path = String(url || '').split('?')[0]
+    const segments = path.split('/')
+    return segments[segments.length - 1] || ''
+  }
+
+  const existing: GalleryImageItem[] = []
+  const seen = new Set<string>()
+
+  const mainPhotoUrl = getFileUrl('products', product.id, product.photos?.[0])
+  if (mainPhotoUrl) {
+    existing.push({ id: 'main-photo', previewUrl: mainPhotoUrl, isPrincipal: true })
+    const key = photoKey(mainPhotoUrl)
+    if (key) seen.add(key)
+  } else if (product.image_url) {
+    existing.push({
+      id: 'main-photo-url',
+      previewUrl: product.image_url,
+      isPrincipal: true,
+    })
+    const key = photoKey(product.image_url)
+    if (key) seen.add(key)
+  }
+
+  for (const img of images) {
+    const url = getFileUrl('product_images', img.id, img.file) || img.image_url || ''
+    if (!url) continue
+    const key = photoKey(url)
+    if (key && seen.has(key)) continue // mesma foto da capa: não duplica
+    if (key) seen.add(key)
+    existing.push({
+      id: `pi-${img.id}`,
+      previewUrl: url,
+      isPrincipal: img.is_principal === true,
+    })
+  }
+
+  // Garante exatamente um selo PRINCIPAL quando a galeria tem fotos
+  if (existing.length > 0 && !existing.some((i) => i.isPrincipal)) {
+    existing[0].isPrincipal = true
+  }
+  return existing
 }

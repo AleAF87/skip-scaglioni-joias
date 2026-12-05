@@ -1,24 +1,32 @@
 import { useEffect, useRef, useState } from 'react'
 import { Product } from '@/types'
-import { productCreationService, GalleryImageItem } from '@/services/productCreationService'
+import { productCreationService } from '@/services/productCreationService'
 import pb from '@/lib/pocketbase/client'
-import { getFileUrl } from '@/lib/formatters'
-import { ProductForm, ProductFormHandle } from '@/components/products/ProductForm'
 import {
+  buildExistingGalleryFromProduct,
   buildProductFormValuesFromProduct,
   ProductFormPreloaded,
 } from '@/components/products/productFormModel'
-import { toast } from 'sonner'
+import { AlertTriangle } from 'lucide-react'
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
-  DialogDescription,
 } from '@/components/ui/dialog'
+import { ProductForm, ProductFormHandle } from '@/components/products/ProductForm'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Edit3, Loader2, RefreshCw, X } from 'lucide-react'
+// Diálogo de confirmação reutiliza o próprio Dialog com alias, para não
+// conflitar com o Dialog principal do modal.
+const ConfirmDialog = Dialog
+const ConfirmDialogContent = DialogContent
+const ConfirmDialogHeader = DialogHeader
+const ConfirmDialogTitle = DialogTitle
+const ConfirmDialogDescription = DialogDescription
 
 interface ProductEditModalProps {
   product: Product | null
@@ -45,6 +53,7 @@ export function ProductEditModal({
 }: ProductEditModalProps) {
   const formRef = useRef<ProductFormHandle>(null)
   const [isSaving, setIsSaving] = useState(false)
+  const [confirmCancelOpen, setConfirmCancelOpen] = useState(false)
   const [preloaded, setPreloaded] = useState<ProductFormPreloaded | null>(null)
   const [isLoadingMeta, setIsLoadingMeta] = useState(true)
 
@@ -76,35 +85,10 @@ export function ProductEditModal({
         ])
         if (cancelled) return
 
-        // Galeria existente: capa do produto (photos/image_url) + fotos de product_images
-        const existingGallery: GalleryImageItem[] = []
-        const mainPhotoUrl = getFileUrl('products', product.id, product.photos?.[0])
-        if (mainPhotoUrl) {
-          existingGallery.push({
-            id: 'main-photo',
-            previewUrl: mainPhotoUrl,
-            isPrincipal: true,
-          })
-        } else if (product.image_url) {
-          existingGallery.push({
-            id: 'main-photo-url',
-            previewUrl: product.image_url,
-            isPrincipal: true,
-          })
-        }
-        for (const img of images) {
-          const url = getFileUrl('product_images', img.id, img.file) || (img as any).image_url || ''
-          if (!url) continue
-          existingGallery.push({
-            id: `pi-${img.id}`,
-            previewUrl: url,
-            isPrincipal: img.is_principal === true,
-          })
-        }
-        // Garante ao menos uma principal quando a galeria tem fotos
-        if (existingGallery.length > 0 && !existingGallery.some((i) => i.isPrincipal)) {
-          existingGallery[0].isPrincipal = true
-        }
+        // Galeria existente: capa (photos[0]/image_url) + product_images,
+        // DEDUPLICADAS — mesma foto nos dois lugares entra uma vez só, com
+        // o selo PRINCIPAL apenas na capa real (v0.0.353).
+        const existingGallery = buildExistingGalleryFromProduct(product, images)
 
         const variationInputs = variations.map((v: any) => ({
           attributeName: Object.keys(v.attributes || {})[0] || 'variação',
@@ -313,6 +297,69 @@ export function ProductEditModal({
             }
           />
         )}
+
+        {/* Rodapé com Cancelar/Salvar (fora do <form>, aciona via ref) — mesmos
+            estilos do rodapé do ProductCreateModal. Salvar só habilita quando
+            o formulário carregou. */}
+        <div className="p-6 border-t border-[#E5DFD5] bg-[#FDFBF7] sticky bottom-0 z-10 flex-col sm:flex-row gap-2 sm:gap-3 flex justify-end">
+          <button
+            type="button"
+            onClick={() => {
+              if (isSavingNow()) return
+              if (formRef.current?.isDirty()) {
+                setConfirmCancelOpen(true)
+              } else {
+                onOpenChange(false)
+              }
+            }}
+            disabled={isSaving}
+            className="h-11 px-6 font-medium rounded-md border border-[#E5DFD5] text-[#2D2A26] hover:bg-[#F3EAD8] transition-colors disabled:opacity-50"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            onClick={() => formRef.current?.submit()}
+            disabled={isSaving || isLoadingMeta}
+            className="h-11 px-6 font-bold shadow-md rounded-md text-white bg-gradient-to-r from-[#7A5C2E] via-[#A88742] to-[#7A5C2E] hover:from-[#634924] hover:to-[#634924] transition-colors disabled:opacity-50"
+          >
+            {isSaving ? 'Salvando...' : 'Salvar'}
+          </button>
+        </div>
+
+        {/* Confirmação de cancelamento com alterações não salvas */}
+        <ConfirmDialog open={confirmCancelOpen} onOpenChange={setConfirmCancelOpen}>
+          <ConfirmDialogContent className="max-w-sm bg-white border-[#E5DFD5]">
+            <ConfirmDialogHeader>
+              <ConfirmDialogTitle className="flex items-center gap-2 text-[#2D2A26] font-serif text-lg">
+                <AlertTriangle className="h-5 w-5 text-[#C6A664]" />
+                Descartar alterações?
+              </ConfirmDialogTitle>
+              <ConfirmDialogDescription className="text-sm text-[#6B655E]">
+                Existem alterações não salvas neste produto. Se cancelar, elas serão perdidas.
+              </ConfirmDialogDescription>
+            </ConfirmDialogHeader>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmCancelOpen(false)}
+                className="h-10 px-4 font-medium rounded-md border border-[#E5DFD5] text-[#2D2A26] hover:bg-[#F3EAD8] transition-colors"
+              >
+                Continuar editando
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmCancelOpen(false)
+                  onOpenChange(false)
+                }}
+                className="h-10 px-4 font-semibold rounded-md text-white bg-[#B3261E] hover:bg-[#8C1D18] transition-colors"
+              >
+                Descartar
+              </button>
+            </div>
+          </ConfirmDialogContent>
+        </ConfirmDialog>
       </DialogContent>
     </Dialog>
   )

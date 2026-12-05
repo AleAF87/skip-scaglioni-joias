@@ -44,6 +44,8 @@ export interface ProductFormHandle {
   submit: () => void
   /** true enquanto o salvamento está em andamento. */
   isSaving: () => boolean
+  /** true quando o usuário alterou algo desde a carga inicial (para confirmar cancelamento). */
+  isDirty: () => boolean
 }
 
 interface ProductFormProps {
@@ -121,13 +123,8 @@ export const ProductForm = React.forwardRef<ProductFormHandle, ProductFormProps>
     const [values, setValues] = useState<ProductFormValues>(emptyProductFormValues())
     const [categoryError, setCategoryError] = useState('')
     const [priceError, setPriceError] = useState('')
-
-    const setField = useCallback(
-      <K extends keyof ProductFormValues>(key: K, v: ProductFormValues[K]) => {
-        setValues((prev) => ({ ...prev, [key]: v }))
-      },
-      [],
-    )
+    // Snapshot dos valores iniciais (pós-carga) para calcular "alterado" sob demanda
+    const initialValuesRef = useRef<ProductFormValues | null>(null)
 
     const formRef = useRef<HTMLFormElement>(null)
 
@@ -138,8 +135,25 @@ export const ProductForm = React.forwardRef<ProductFormHandle, ProductFormProps>
           formRef.current?.requestSubmit()
         },
         isSaving: () => isSaving,
+        isDirty: () => {
+          const initial = initialValuesRef.current
+          if (!initial) return false
+          // slug é gerado automaticamente (efeito) e não conta como alteração
+          const strip = (v: ProductFormValues) => {
+            const { slug: _slug, ...rest } = v
+            return JSON.stringify(rest)
+          }
+          return strip(values) !== strip(initial)
+        },
       }),
-      [isSaving],
+      [isSaving, values],
+    )
+
+    const setField = useCallback(
+      <K extends keyof ProductFormValues>(key: K, v: ProductFormValues[K]) => {
+        setValues((prev) => ({ ...prev, [key]: v }))
+      },
+      [],
     )
 
     // Carrega metadados e inicializa campos ao montar
@@ -165,8 +179,12 @@ export const ProductForm = React.forwardRef<ProductFormHandle, ProductFormProps>
 
           if (mode === 'edit' && initialProduct) {
             const next = buildProductFormValuesFromProduct(initialProduct, preloaded)
+            initialValuesRef.current = next
             setValues(next)
           } else {
+            // Criação: sem snapshot — isDirty fica falso no modo criar (o
+            // rodapé do criar fecha direto, sem confirmação)
+            initialValuesRef.current = null
             // Criação: produto_id gerado + defaults (marca/fornecedor Scaglioni)
             const generatedProdId = productCreationService.generateProductIdentifier()
             const scaglioniBrand =

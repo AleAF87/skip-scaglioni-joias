@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { Product, ResellerStockItem } from '@/types'
-import { productCreationService, GalleryImageItem } from '@/services/productCreationService'
+import { productCreationService } from '@/services/productCreationService'
 import { productService } from '@/services/productService'
 import { resellerStockService } from '@/services/resellerStockService'
 import pb from '@/lib/pocketbase/client'
-import { getFileUrl } from '@/lib/formatters'
 import { ProductForm, ProductFormHandle } from '@/components/products/ProductForm'
 import {
+  buildExistingGalleryFromProduct,
   buildProductFormValuesFromProduct,
   ProductFormPreloaded,
 } from '@/components/products/productFormModel'
@@ -91,30 +91,10 @@ export default function StockProductEditModal({
         ])
         if (cancelled) return
 
-        // Galeria existente: capa do produto (photos/image_url) + fotos de product_images
-        const existingGallery: GalleryImageItem[] = []
-        const mainPhotoUrl = getFileUrl('products', product.id, product.photos?.[0])
-        if (mainPhotoUrl) {
-          existingGallery.push({ id: 'main-photo', previewUrl: mainPhotoUrl, isPrincipal: true })
-        } else if (product.image_url) {
-          existingGallery.push({
-            id: 'main-photo-url',
-            previewUrl: product.image_url,
-            isPrincipal: true,
-          })
-        }
-        for (const img of images) {
-          const url = getFileUrl('product_images', img.id, img.file) || (img as any).image_url || ''
-          if (!url) continue
-          existingGallery.push({
-            id: `pi-${img.id}`,
-            previewUrl: url,
-            isPrincipal: img.is_principal === true,
-          })
-        }
-        if (existingGallery.length > 0 && !existingGallery.some((i) => i.isPrincipal)) {
-          existingGallery[0].isPrincipal = true
-        }
+        // Galeria existente: capa (photos[0]/image_url) + product_images,
+        // DEDUPLICADAS — mesma foto nos dois lugares entra uma vez só, com
+        // o selo PRINCIPAL apenas na capa real (v0.0.353).
+        const existingGallery = buildExistingGalleryFromProduct(product, images)
 
         const variationInputs = variations.map((v: any) => ({
           attributeName: Object.keys(v.attributes || {})[0] || 'variação',
@@ -480,6 +460,27 @@ export default function StockProductEditModal({
             }
           />
         )}
+
+        {/* Rodapé com Cancelar/Salvar (fora do <form>, aciona via ref) — mesmos
+            estilos do rodapé do ProductCreateModal. */}
+        <div className="p-6 border-t border-[#E5DFD5] bg-[#FDFBF7] sticky bottom-0 z-10 flex-col sm:flex-row gap-2 sm:gap-3 flex justify-end">
+          <button
+            type="button"
+            onClick={() => !isSavingNow() && onOpenChange(false)}
+            disabled={isSavingNow()}
+            className="h-11 px-6 font-medium rounded-md border border-[#E5DFD5] text-[#2D2A26] hover:bg-[#F3EAD8] transition-colors disabled:opacity-50"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            onClick={() => formRef.current?.submit()}
+            disabled={isSavingNow() || isLoadingMeta}
+            className="h-11 px-6 font-bold shadow-md rounded-md text-white bg-gradient-to-r from-[#7A5C2E] via-[#A88742] to-[#7A5C2E] hover:from-[#634924] hover:to-[#634924] transition-colors disabled:opacity-50"
+          >
+            {isSavingNow() ? 'Salvando...' : 'Salvar'}
+          </button>
+        </div>
       </DialogContent>
     </Dialog>
   )
