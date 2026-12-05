@@ -581,6 +581,176 @@ export const productCreationService = {
   },
 
   /**
+   * Atualiza um produto existente a partir do ProductForm (modo edição).
+   * Grava campos escalares + relações type/material + dicas de SKU do hook
+   * (query params skuTipo/skuMetal), vínculos de categorias, galeria
+   * (novas fotos em product_images, troca de capa) e variações (cria novas,
+   * atualiza preço/quantidade das existentes, remove as que sumiram).
+   * Estoque: NÃO toca em quantity/qtde_inicial/minimum_quantity — a gestão
+   * de estoque continua sendo feita pela página de Estoque.
+   */
+  async updateFullProduct(
+    productId: string,
+    payload: CreateProductPayload,
+    skuHints: { tipo: string; metal: string },
+  ): Promise<Product> {
+    const formData = new FormData()
+    formData.append('nome_produto', payload.nome_produto.trim())
+    formData.append('description', payload.description.trim() || payload.nome_produto.trim())
+    if (payload.marca_id) formData.append('marca_id', payload.marca_id)
+    else formData.append('marca_id+', '')
+    if (payload.fornecedor?.trim()) formData.append('fornecedor', payload.fornecedor.trim())
+    else formData.append('fornecedor+', '')
+
+    formData.append('selling_price', String(payload.selling_price || 0))
+    if (typeof payload.custo_unitario === 'number') {
+      formData.append('custo_unitario', String(payload.custo_unitario))
+      formData.append('invested_value', String(payload.custo_unitario))
+    } else {
+      formData.append('custo_unitario+', '')
+      formData.append('invested_value+', '')
+    }
+    if (typeof payload.preco_promocional === 'number' && payload.preco_promocional > 0) {
+      formData.append('preco_promocional', String(payload.preco_promocional))
+    } else {
+      formData.append('preco_promocional+', '')
+    }
+
+    const dims: Array<[string, number | undefined]> = [
+      ['altura_cm', payload.altura_cm],
+      ['largura_cm', payload.largura_cm],
+      ['comprimento_cm', payload.comprimento_cm],
+      ['peso_g', payload.peso_g],
+    ]
+    for (const [field, value] of dims) {
+      if (typeof value === 'number') formData.append(field, String(value))
+      else formData.append(field + '+', '')
+    }
+
+    formData.append('publicar_no_ecommerce', payload.publicar_no_ecommerce ? 'true' : 'false')
+    formData.append(
+      'destaque_ecommerce',
+      payload.publicar_no_ecommerce && payload.destaque_ecommerce ? 'true' : 'false',
+    )
+    // Interruptor de publicação: 1 = publicado, 0 = não publicado (nunca saldo)
+    formData.append('qtde_loja_virtual', payload.publicar_no_ecommerce ? '1' : '0')
+    if (payload.slug?.trim()) formData.append('slug', payload.slug.trim())
+
+    // Relações type/material derivadas das categorias marcadas
+    try {
+      const relIds = await this.resolveTypeMaterialIds(payload.categoria_ids, this.categoriesCache)
+      if (relIds.typeId) formData.append('type', relIds.typeId)
+      if (relIds.materialId) formData.append('material', relIds.materialId)
+    } catch (relErr) {
+      console.warn('Erro ao derivar type/material das categorias:', relErr)
+    }
+
+    const updateOptions: any = { query: {} as Record<string, string> }
+    if (skuHints.tipo) updateOptions.query.skuTipo = skuHints.tipo
+    if (skuHints.metal) updateOptions.query.skuMetal = skuHints.metal
+
+    const updated = await pb
+      .collection('products')
+      .update<Product>(productId, formData, updateOptions)
+
+    // Vínculos de categorias: grava o estado final do formulário (sem duplicar
+    // os que já existem) e apaga os desmarcados.
+    try {
+      const existingLinks = await pb.collection('product_category_links').getFullList({
+        filter: `product = "${productId}"`,
+      })
+      for (const link of existingLinks) {
+        if (!payload.categoria_ids.includes(link.category)) {
+          await pb.collection('product_category_links').delete(link.id)
+        }
+      }
+      for (let idx = 0; idx < payload.categoria_ids.length; idx++) {
+        const catId = payload.categoria_ids[idx]
+        if (existingLinks.some((l) => l.category === catId)) continue
+        await pb.collection('product_category_links').create({
+          product: productId,
+          category: catId,
+          is_principal: idx === 0,
+        })
+      }
+    } catch (catErr) {
+      console.warn('Erro ao atualizar links de categorias:', catErr)
+    }
+
+    // Galeria: cria registros para fotos novas e mantém os existentes.
+    // O novo registro com is_principal=true vira a capa do produto (campo photos).
+    try {
+      const principalImage =
+        payload.galleryImages.find((img) => img.isPrincipal) || payload.galleryImages[0]
+      const principalHasFile = principalImage?.file instanceof File
+      if (principalImage && principalHasFile && principalImage.file) {
+        const capForm = new FormData()
+        capForm.append('photos', principalImage.file)
+        await pb.collection('products').update(productId, capForm)
+      }
+
+      for (let i = 0; i < payload.galleryImages.length; i++) {
+        const item = payload.galleryImages[i]
+        if (!item.file) continue // foto já existente: nada a gravar
+        const imgFormData = new FormData()
+        imgFormData.append('product', productId)
+        imgFormData.append('is_principal', item.isPrincipal ? 'true' : 'false')
+        imgFormData.append('sort_order', String(i))
+        imgFormData.append('origem', 'Edição Manual')
+        imgFormData.append('file', item.file)
+        await pb.collection('product_images').create(imgFormData)
+      }
+    } catch (imgErr) {
+      console.warn('Erro ao salvar imagens da galeria:', imgErr)
+    }
+
+    // Variações: cria novas, atualiza preço/quantidade das existentes (por SKU),
+    // remove as que saíram do formulário.
+    try {
+      const existingVars = await pb.collection('product_variations').getFullList({
+        filter: `product = "${productId}"`,
+      })
+      if (payload.has_variations) {
+        for (const v of payload.variations) {
+          const match = existingVars.find(
+            (ev) =>
+              ev.sku === v.sku ||
+              (ev.attributes && ev.attributes[v.attributeName] === v.attributeValue),
+          )
+          if (match) {
+            await pb.collection('product_variations').update(match.id, {
+              attributes: { [v.attributeName]: v.attributeValue },
+              price: v.price,
+              quantity: typeof v.initialQuantity === 'number' ? v.initialQuantity : match.quantity,
+            })
+          } else {
+            await pb.collection('product_variations').create({
+              product: productId,
+              sku: v.sku,
+              attributes: { [v.attributeName]: v.attributeValue },
+              price: v.price,
+              quantity: v.initialQuantity,
+            })
+          }
+        }
+      }
+      const keepSkus = new Set(payload.variations.map((v) => v.sku))
+      for (const ev of existingVars) {
+        if (!payload.has_variations || !keepSkus.has(ev.sku)) {
+          await pb.collection('product_variations').delete(ev.id)
+        }
+      }
+    } catch (varErr) {
+      console.warn('Erro ao atualizar variações:', varErr)
+    }
+
+    // Recarrega com expansions, como na criação
+    return pb.collection('products').getOne<Product>(productId, {
+      expand: 'type,material,size,marca_id',
+    })
+  },
+
+  /**
    * Aloca estoque na tabela reseller_stock_items se distribuído para revendedora
    */
   async assignResellerStock(

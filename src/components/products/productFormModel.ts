@@ -63,12 +63,22 @@ export function emptyProductFormValues(): ProductFormValues {
   }
 }
 
+/** Dados do produto existente carregados fora do Product (links, galeria, variações). */
+export interface ProductFormPreloaded {
+  categoriaIds: string[]
+  galleryImages: GalleryImageItem[]
+  variations: CreateProductPayload['variations']
+}
+
 /**
  * Preenche o formulário a partir de um produto existente (modo edição).
  * Campos ausentes/nulos viram '' (texto digitado) ou false, como na criação.
+ * `preloaded` traz o que não vive no registro do produto: vínculos de categorias
+ * (tipo/metal), galeria de fotos (product_images) e variações (product_variations).
  */
 export function buildProductFormValuesFromProduct(
   product: Product | null | undefined,
+  preloaded?: ProductFormPreloaded,
 ): ProductFormValues {
   if (!product) return emptyProductFormValues()
   const num = (v: unknown): number | string =>
@@ -96,8 +106,10 @@ export function buildProductFormValuesFromProduct(
     publicarNoEcommerce: bool(product.publicar_no_ecommerce),
     destaqueEcommerce: bool(product.destaque_ecommerce),
     slug: product.slug || '',
-    hasVariations: false,
-    variations: [],
+    hasVariations: (preloaded?.variations.length ?? 0) > 0,
+    variations: preloaded?.variations ?? [],
+    categoriaIds: preloaded?.categoriaIds ?? [],
+    galleryImages: preloaded?.galleryImages ?? [],
   }
 }
 
