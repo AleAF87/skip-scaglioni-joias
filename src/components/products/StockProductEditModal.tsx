@@ -8,6 +8,7 @@ import { ProductForm, ProductFormHandle } from '@/components/products/ProductFor
 import {
   buildExistingGalleryFromProduct,
   buildProductFormValuesFromProduct,
+  ExistingGalleryImage,
   ProductFormPreloaded,
 } from '@/components/products/productFormModel'
 import { toast } from 'sonner'
@@ -93,8 +94,11 @@ export default function StockProductEditModal({
 
         // Galeria existente: capa (photos[0]/image_url) + product_images,
         // DEDUPLICADAS — mesma foto nos dois lugares entra uma vez só, com
-        // o selo PRINCIPAL apenas na capa real (v0.0.353).
-        const existingGallery = buildExistingGalleryFromProduct(product, images)
+        // o selo PRINCIPAL apenas na capa real (v0.0.354).
+        const existingGallery = buildExistingGalleryFromProduct(
+          product,
+          images as ExistingGalleryImage[],
+        )
 
         const variationInputs = variations.map((v: any) => ({
           attributeName: Object.keys(v.attributes || {})[0] || 'variação',

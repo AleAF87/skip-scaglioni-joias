@@ -11,6 +11,7 @@ import {
   getProductDisplayPhoto,
   normalizeCurrencyValue,
 } from '@/lib/formatters'
+import { resolveStockTypeMaterialNames } from '@/lib/stockCategoryNames'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -297,7 +298,7 @@ export default function StockInventory() {
           .collection('products')
           .getFullList<Product>({
             filter: filterStr,
-            expand: 'type,material,size,marca_id',
+            expand: 'type,material,size,marca_id,product_category_links(product).category',
           })
 
         const sorted = sortProductsList(allFiltered, sortField, sortDirection, resellerStockMap)
@@ -1414,6 +1415,12 @@ export default function StockInventory() {
                       ? p.selling_price - (p.invested_value as number)
                       : null
                   const hasResellerStock = resellerAllocatedProductIds.has(p.id)
+                  // Tipo/Material resolvidos 1x por linha (links de categoria
+                  // com fallback legado) — evita recomputar por célula.
+                  const tipoMaterial = resolveStockTypeMaterialNames(p)
+                  ;(
+                    p as unknown as { __tipoMaterial?: { tipo: string; material: string } }
+                  ).__tipoMaterial = tipoMaterial
 
                   return (
                     <tr
@@ -1497,15 +1504,18 @@ export default function StockInventory() {
                         )}
                       </td>
 
-                      {/* Ordem obrigatória: Tipo, Material, Nome do Produto */}
+                      {/* Ordem obrigatória: Tipo, Material, Nome do Produto.
+                          Nomes resolvidos PRIMEIRO pelos links de categoria
+                          (grupo "metal" → Material; demais → Tipo), com os
+                          campos legados type/material apenas como fallback. */}
                       <td className="py-3 px-4">
                         <span className="font-medium text-[#2D2A26]">
-                          {p.expand?.type?.name || '—'}
+                          {tipoMaterial.tipo || '—'}
                         </span>
                       </td>
 
                       <td className="py-3 px-4 text-[#6B655E]">
-                        {p.expand?.material?.name || '—'}
+                        {tipoMaterial.material || '—'}
                       </td>
 
                       {/* Nome do Produto com fallback para description */}
@@ -2174,40 +2184,43 @@ export default function StockInventory() {
           {/* Printable Sheet (Standard A4 grid) */}
           <div className="print-area mt-4 p-4 border border-dashed border-[#E5DFD5] rounded-xl bg-[#FFFFFF]">
             <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-              {selectedProductsForPrint.map((p) => (
-                <div
-                  key={p.id}
-                  className="p-3 border border-[#2D2A26] rounded-md flex flex-col items-center justify-between text-center bg-white"
-                  style={{ minHeight: '140px' }}
-                >
-                  <span className="font-serif text-[11px] font-bold uppercase tracking-wider text-[#2D2A26]">
-                    Scaglioni Joias
-                  </span>
-                  <p className="text-xs font-semibold text-[#2D2A26] line-clamp-1 w-full px-1">
-                    {p.description}
-                  </p>
-                  <p className="text-xs font-bold text-[#7A5C2E]">
-                    {formatCurrency(p.selling_price)}
-                  </p>
+              {selectedProductsForPrint.map((p) => {
+                const tipoMaterial = resolveStockTypeMaterialNames(p)
+                return (
+                  <div
+                    key={p.id}
+                    className="p-3 border border-[#2D2A26] rounded-md flex flex-col items-center justify-between text-center bg-white"
+                    style={{ minHeight: '140px' }}
+                  >
+                    <span className="font-serif text-[11px] font-bold uppercase tracking-wider text-[#2D2A26]">
+                      Scaglioni Joias
+                    </span>
+                    <p className="text-xs font-semibold text-[#2D2A26] line-clamp-1 w-full px-1">
+                      {p.description}
+                    </p>
+                    <p className="text-xs font-bold text-[#7A5C2E]">
+                      {formatCurrency(p.selling_price)}
+                    </p>
 
-                  <div className="w-full flex justify-center py-1">
-                    {(() => {
-                      const isTecson = Boolean(
-                        p.id_tecson || p.codigo_barras_tecson || p.codigo_produto_tecson,
-                      )
-                      const barcodeVal = isTecson
-                        ? p.codigo_barras_tecson || p.codigo_barras || p.code || ''
-                        : p.sku_novo || p.code || p.codigo_barras || ''
-                      return <Barcode128 code={barcodeVal} height={36} />
-                    })()}
+                    <div className="w-full flex justify-center py-1">
+                      {(() => {
+                        const isTecson = Boolean(
+                          p.id_tecson || p.codigo_barras_tecson || p.codigo_produto_tecson,
+                        )
+                        const barcodeVal = isTecson
+                          ? p.codigo_barras_tecson || p.codigo_barras || p.code || ''
+                          : p.sku_novo || p.code || p.codigo_barras || ''
+                        return <Barcode128 code={barcodeVal} height={36} />
+                      })()}
+                    </div>
+
+                    <span className="text-[9px] text-[#6B655E] font-medium">
+                      {tipoMaterial.material}{' '}
+                      {p.expand?.size?.name ? `| Tam: ${p.expand?.size?.name}` : ''}
+                    </span>
                   </div>
-
-                  <span className="text-[9px] text-[#6B655E] font-medium">
-                    {p.expand?.material?.name || ''}{' '}
-                    {p.expand?.size?.name ? `| Tam: ${p.expand?.size?.name}` : ''}
-                  </span>
-                </div>
-              ))}
+                )
+              })}
             </div>
           </div>
         </DialogContent>

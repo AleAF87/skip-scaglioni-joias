@@ -160,6 +160,14 @@ export function buildPriceHistoryInput(values: ProductFormValues): {
   }
 }
 
+/** Registro mínimo usado da galeria (aceita RecordModel do PocketBase). */
+export interface ExistingGalleryImage {
+  id: string
+  file?: string
+  image_url?: string
+  is_principal?: boolean
+}
+
 /**
  * Monta a galeria inicial do modo edição: capa do produto (photos[0]/image_url)
  * + fotos dos registros product_images, DEDUPLICADAS — quando a mesma foto está
@@ -168,7 +176,7 @@ export function buildPriceHistoryInput(values: ProductFormValues): {
  */
 export function buildExistingGalleryFromProduct(
   product: Product,
-  images: ProductImage[],
+  images: ExistingGalleryImage[],
 ): GalleryImageItem[] {
   // Chave de comparação: último segmento da URL, sem querystring
   const photoKey = (url: string): string => {
