@@ -1514,9 +1514,7 @@ export default function StockInventory() {
                         </span>
                       </td>
 
-                      <td className="py-3 px-4 text-[#6B655E]">
-                        {tipoMaterial.material || '—'}
-                      </td>
+                      <td className="py-3 px-4 text-[#6B655E]">{tipoMaterial.material || '—'}</td>
 
                       {/* Nome do Produto com fallback para description */}
                       <td className="py-3 px-4">
