@@ -3,6 +3,7 @@ import pb from '@/lib/pocketbase/client'
 import { Product, Brand, ProductCategory } from '@/types'
 import { productCreationService } from '@/services/productCreationService'
 import { productService } from '@/services/productService'
+import { formatCurrency } from '@/lib/formatters'
 import {
   Dialog,
   DialogContent,
@@ -270,6 +271,12 @@ export function ProductEditModal({
       setIsSaving(false)
     }
   }
+
+  // Lucro e % de ganho calculados ao vivo (mesma regra do modal de criação)
+  const sellNum = Number(precoVenda) || 0
+  const costNum = Number(custoUnitario) || 0
+  const calculatedProfit = sellNum - costNum
+  const calculatedMarginPercent = costNum > 0 ? (calculatedProfit / costNum) * 100 : null
 
   if (!product) return null
 
@@ -548,6 +555,24 @@ export function ProductEditModal({
                 }}
                 className="h-10 text-xs font-mono"
               />
+            </div>
+          </div>
+
+          {/* Lucro e % de ganho calculados (não editáveis) */}
+          <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-[#FDFBF7] border border-[#E5DFD5]">
+            <div>
+              <span className="text-xs font-bold text-[#2D2A26] block">Lucro (R$)</span>
+              <span className="text-xs font-mono font-semibold text-[#2E7D4F]">
+                {formatCurrency(calculatedProfit)}
+              </span>
+            </div>
+            <div>
+              <span className="text-xs font-bold text-[#2D2A26] block">% de ganho</span>
+              <span className="text-xs font-mono font-semibold text-[#2E7D4F]">
+                {calculatedMarginPercent === null
+                  ? '—'
+                  : `${calculatedMarginPercent.toFixed(1).replace('.', ',')}%`}
+              </span>
             </div>
           </div>
 
