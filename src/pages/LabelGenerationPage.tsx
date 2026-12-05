@@ -50,11 +50,14 @@ import { useBarcodeUsbScanner } from '@/hooks/useBarcodeUsbScanner'
 import { MatchResult } from '@/lib/barcodeBatchMatcher'
 import {
   labelDraftService,
-  LabelDraftItem,
+  DraftListEntry,
   LabelHistoryPayload,
-  DraftOwnerSummary,
+  SavedListRecord,
+  isBlankCode,
 } from '@/services/labelDraftService'
-import { History, ZoomIn, FolderOpen, Users, ImageIcon, RefreshCw } from 'lucide-react'
+import { History, ZoomIn, FolderOpen, Save, ImageIcon, RefreshCw } from 'lucide-react'
+import { SaveDraftModal } from '@/components/labels/SaveDraftModal'
+import { LoadSavedListModal } from '@/components/labels/LoadSavedListModal'
 import {
   Dialog,
   DialogContent,
@@ -93,17 +96,16 @@ function productCategoryName(p: Product): string {
  *   50 resultados do servidor; colunas: Código, Nome, Categoria, Variação,
  *   Estoque atual, Valor unitário, Data de cadastro e Ação.
  * - Impressão via LabelPrintModal (ordem e geometria de folha intocadas).
- * - v0.0.306: fila em rascunho persistente no PocketBase (labelDraftService /
- *   coleção label_generation_records, kind='draft'), gravada automaticamente a
- *   cada inclusão/remoção/edição de quantidade, sem botão, no mesmo modelo da
- *   maleta (deliveryDraftService). As 3 opções de conteúdo (código, nome/
- *   categoria, preço) iniciam MARCADAS.
- * - v0.0.308: rascunho NÃO carrega sozinho ao abrir a página (duas pessoas na
- *   página ao mesmo tempo não se atrapalham) — carregar é ação do botão
- *   'Carregar rascunho', que mostra de quem é e quando foi salvo. Qualquer
- *   usuário pode assumir o rascunho: a partir daí as alterações dele vão com
- *   owner = ID DELE (o rascunho do operador original permanece intacto —
- *   regras da coleção liberam list/view p/ autenticados; update/delete só dono).
+ * - v0.0.341: salvamentos em LISTAS (modelo novo) — todo salvamento é UM
+ *   registro-retrato da fila inteira (código + quantidade, na ordem de
+ *   exibição, sem etiquetas em branco) em label_generation_records:
+ *   kind='draft_list' (rascunho NOMEADO, título obrigatório, máx. 5 por
+ *   usuário, exibível/carregável por todos, excluível só pelo dono) e
+ *   kind='auto_list' (salvamento automático: código novo na fila cria um;
+ *   quantidade/remoção atualiza o MAIS RECENTE; mantém as últimas 10).
+ *   O carregamento reproduz EXATAMENTE o retrato salvo (ordem fiel, sem
+ *   espelho/mistura) e traz os dados ATUAIS dos produtos; código inexistente
+ *   é ignorado com aviso. Botões: 'Salvar rascunho' e 'Carregar salvamento'.
  * - v0.0.308: coluna de foto na busca e na fila, com ampliação (lightbox).
  * - v0.0.306: histórico das últimas 10 impressões (kind='history') — gravado ao
  *   clicar em 'Imprimir Agora' dentro da prévia, sem duplicar lista idêntica
@@ -113,16 +115,13 @@ function productCategoryName(p: Product): string {
  */
 export default function LabelGenerationPage() {
   // ---------- Fila de impressão ----------
-  // Rascunho persistente (PocketBase), mas NÃO carrega sozinho ao abrir a página:
-  // carregar é ação do botão 'Carregar rascunho' (duas pessoas na página ao
-  // mesmo tempo não se atrapalham).
+  // v0.0.341: a fila NÃO carrega sozinho ao abrir a página; 'Carregar
+  // salvamento' substitui a fila pelo retrato escolhido (com confirmação).
   const [queue, setQueue] = useState<PrintQueueItem[]>([])
-  // v0.0.310: rascunhos POR OPERADOR — a seleção lista um rascunho por dono
-  // (nome, data/hora do último salvamento e nº de itens).
-  const [draftOwnersOpen, setDraftOwnersOpen] = useState(false)
-  const [draftOwners, setDraftOwners] = useState<DraftOwnerSummary[]>([])
-  const [draftOwnersLoading, setDraftOwnersLoading] = useState(false)
-  const [draftLoading, setDraftLoading] = useState(false) // carregando o escolhido
+  // v0.0.341: salvamentos em LISTAS (retratos da fila) — rascunho NOMEADO
+  // (título, máx. 5 por usuário) + salvamentos AUTOMÁTICOS (últimas 10).
+  const [loadModalOpen, setLoadModalOpen] = useState(false)
+  const [saveModalOpen, setSaveModalOpen] = useState(false)
   const [templateId, setTemplateId] = useState<string>('A4349')
   // Pedido do usuário (item 7): os 3 checkboxes iniciam SEMPRE marcados —
   // o usuário desmarca se não quiser imprimir aquele dado.
@@ -137,12 +136,10 @@ export default function LabelGenerationPage() {
     Array<{ id: string; payload: LabelHistoryPayload }>
   >([])
   const [historyLoading, setHistoryLoading] = useState(true)
-  // seq. monotônico para added_seq — Date.now() pode repetir em cliques rápidos.
-  const seqRef = useRef(Date.now())
-  const nextSeq = () => {
-    seqRef.current += 1
-    return seqRef.current
-  }
+  // Referência viva da fila (callbacks estáveis capturam a fila REAL, inclusive
+  // os itens do lote e os pós-carregamento — a base do retrato fiel).
+  const queueRef = useRef<PrintQueueItem[]>([])
+  queueRef.current = queue
 
   // ---------- Ajustes avançados de impressão (calibração, EBF23) ----------
   // Offsets manuais SOMADOS aos valores-base do gabarito (0 = sem ajuste).
@@ -215,9 +212,6 @@ export default function LabelGenerationPage() {
   const [batchOpen, setBatchOpen] = useState(false)
   const [batchProducts, setBatchProducts] = useState<Product[]>([])
   const [batchLoading, setBatchLoading] = useState(false)
-
-  /** Id local → id do registro no rascunho (para o lote, que grava async). */
-  const localIdByProductIdRef = useRef(new Map<string, string>())
 
   const template: LabelTemplateModel = LABEL_TEMPLATES[templateId] || LABEL_TEMPLATES.A4349
 
@@ -326,37 +320,66 @@ export default function LabelGenerationPage() {
     },
     [productPhotoUrls],
   )
+  // (ownedByOther mantido por compatibilidade do tipo PrintQueueItem — no novo
+  // modelo de listas salvas não existe mais "item de outro usuário na fila")
 
-  // Reconstrói um item da fila a partir do snapshot do rascunho (PocketBase).
-  const fromDraft = useCallback(
-    (d: LabelDraftItem): PrintQueueItem => {
-      const p = (d.product_json || {}) as Partial<Product>
-      const barcodeValue = getProductBarcodeValue(p as Product)
-      return {
-        id: d.id, // id do registro do rascunho no PocketBase
-        type: 'product',
-        productId: p.id || '',
-        code: p.code || barcodeValue,
-        barcodeValue,
-        skuEcommerce: p.sku_novo || '',
-        description: p.description || '',
-        fullName: getProductFullName(p as Product),
-        price: p.selling_price || 0,
-        quantity: d.quantity,
-        photo: productPhotoUrls(p)[0]
-          ? { url: productPhotoUrls(p)[0], alt: p.code || p.description }
-          : undefined,
-        ownedByOther: d.ownedByOther,
+  // Fila em espelho para captura síncrona do retrato (inclui itens de lote e
+  // pós-carregamento — a fonte é a fila de exibição real).
+  const queueRef = useRef<PrintQueueItem[]>([])
+  useEffect(() => {
+    queueRef.current = queue
+  }, [queue])
+
+  /**
+   * RETRATO da fila de exibição real, do topo para baixo — código+quantidade,
+   * sem etiquetas em branco e sem '(sem código)'. É exatamente o que a tela
+   * mostra: itens de lote, itens pós-carregamento e brancas no fim (que não
+   * entram). Base de TODOS os salvamentos (nomeado e automático).
+   */
+  const captureQueueSnapshot = useCallback((items?: PrintQueueItem[]): DraftListEntry[] => {
+    return (items ?? queueRef.current)
+      .filter((i) => i.type === 'product')
+      .map((i) => ({
+        code: (i.code || '').trim(),
+        quantity: Math.max(1, Math.floor(Number(i.quantity) || 1)),
+      }))
+      .filter((e) => !isBlankCode(e.code))
+  }, [])
+
+  /**
+   * Carrega uma lista salva: cada código é resolvido PELO CÓDIGO para o
+   * produto ATUAL (nome, preço, foto — nunca congelados do salvamento).
+   * Código que não existe mais é ignorado com aviso claro na tela.
+   * A ordem é a da lista salva = a ordem que o criador via na tela.
+   */
+  const loadSavedListItems = useCallback(
+    async (list: SavedListRecord): Promise<boolean> => {
+      const resolved: PrintQueueItem[] = []
+      let missing = 0
+      for (const entry of list.items) {
+        try {
+          const product = await labelDraftService.resolveHistoryProduct(entry)
+          if (product) {
+            resolved.push(toQueueItem(product, entry.quantity))
+          } else {
+            missing += 1
+          }
+        } catch {
+          missing += 1
+        }
       }
+      setQueue(resolved)
+      if (missing > 0) {
+        toast({
+          title: `${missing} código(s) não encontrado(s) no cadastro atual — ignorado(s) na carga.`,
+        })
+      }
+      return missing === 0
     },
-    [productPhotoUrls],
+    [toQueueItem],
   )
 
-  // ---------- Rascunho persistente (PocketBase, só por botão) ----------
-  // Ao abrir: NÃO carrega a fila. v0.0.310: o botão 'Carregar rascunho' abre a
-  // seleção com UM RASCUNHO POR OPERADOR (nome, data/hora e nº de itens) —
-  // buscada só quando a seleção abre, não na entrada da página. Além disso,
-  // carrega o histórico de impressões (kind='history', informativo).
+  // ---------- Histórico de impressões (informativo, na entrada) ----------
   useEffect(() => {
     let cancelled = false
     ;(async () => {
@@ -374,67 +397,46 @@ export default function LabelGenerationPage() {
     }
   }, [])
 
-  /** Abre a seleção de rascunhos, listando um por operador. */
-  const openDraftOwners = useCallback(async () => {
-    setDraftOwnersOpen(true)
-    setDraftOwnersLoading(true)
-    try {
-      const owners = await labelDraftService.draftOwners()
-      setDraftOwners(owners)
-    } catch (err) {
-      console.error('Erro ao listar rascunhos de etiquetas:', err)
-      setDraftOwners([])
-      toast({ title: 'Não foi possível listar os rascunhos salvos.' })
-    } finally {
-      setDraftOwnersLoading(false)
-    }
-  }, [])
-
-  /**
-   * Carrega o rascunho do operador ESCOLHIDO na seleção: substitui a fila
-   * atual pela lista salva dele. Assumir o rascunho de outro NÃO apaga o
-   * original: a partir daí, cada alteração (incluir/remover/quantidade) grava
-   * com owner = usuário logado — itens NOVOS viram registros NOVOS dele e
-   * edições em itens de outro viram CÓPIA (403 → cópia própria no serviço).
-   */
-  const handleLoadDraft = useCallback(
-    async (owner: DraftOwnerSummary) => {
-      setDraftLoading(true)
+  /** Carga com confirmação quando há fila em andamento (substitui a fila). */
+  const confirmLoadSavedList = useCallback(
+    async (list: SavedListRecord) => {
+      const hasQueue = queueRef.current.length > 0
+      if (hasQueue) {
+        const ok = window.confirm(
+          'Já existe uma fila em andamento. Carregar esta lista vai SUBSTITUÍ-LA. Continuar?',
+        )
+        if (!ok) return
+      }
       try {
-        const items = await labelDraftService.listDraftByOwner(owner.ownerId)
-        setQueue(items.map(fromDraft))
-        setDraftOwnersOpen(false)
+        await loadSavedListItems(list)
+        setLoadModalOpen(false)
         toast({
-          title: `Rascunho de ${owner.ownerName} carregado (${items.length} item(ns)). Agora as alterações ficam salvas no SEU rascunho.`,
+          title: `Lista "${list.title}" carregada (${list.items.length} item(ns)) — dados atuais dos produtos.`,
         })
       } catch (err) {
-        console.error('Erro ao carregar rascunho de etiquetas:', err)
-        toast({ title: 'Não foi possível carregar o rascunho escolhido.' })
-      } finally {
-        setDraftLoading(false)
+        console.error('Erro ao carregar lista salva de etiquetas:', err)
+        toast({ title: 'Não foi possível carregar a lista salva.' })
       }
     },
-    [fromDraft],
+    [loadSavedListItems],
   )
 
   // Produto vai ao TOPO da fila, com a quantidade = estoque atual.
   // Produto JÁ presente na fila: ignora (não duplica).
-  // Persiste no rascunho na hora, sem botão (troca o id local pelo id real).
+  // v0.0.341: CÓDIGO NOVO na fila → salvamento automático NOVO (retrato da
+  // fila inteira, capturado DEPOIS da inserção, na ordem de exibição).
   const addProductToQueue = useCallback(
-    async (p: Product) => {
+    (p: Product) => {
       if (queuedProductIds.has(p.id)) return
       const localItem = toQueueItem(p)
-      setQueue((prev) => [localItem, ...prev])
+      setQueue((prev) => {
+        const next = [localItem, ...prev]
+        void labelDraftService.saveAutoList(captureQueueSnapshot(next))
+        return next
+      })
       toast({ title: `Etiqueta adicionada: ${p.code || p.description}` })
-      try {
-        const draftId = await labelDraftService.addDraftItem(p.id, p, localItem.quantity, nextSeq())
-        setQueue((prev) => prev.map((i) => (i.id === localItem.id ? { ...i, id: draftId } : i)))
-      } catch (err) {
-        console.error('Erro ao salvar item do rascunho de etiquetas:', err)
-        toast({ title: 'Item adicionado à fila, mas falhou ao salvar no rascunho.' })
-      }
     },
-    [queuedProductIds, toQueueItem],
+    [queuedProductIds, toQueueItem, captureQueueSnapshot],
   )
 
   // Etiqueta em branco vai ao FINAL da fila (não persiste — só na impressão).
@@ -454,17 +456,19 @@ export default function LabelGenerationPage() {
     ])
   }, [])
 
-  const removeFromQueue = useCallback((id: string) => {
-    setQueue((prev) => prev.filter((i) => i.id !== id))
-    // Rascunho: itens de produto com id de registro no PocketBase são apagados
-    // do servidor na hora (itens locais/etiquetas em branco não têm registro).
-    // Item de OUTRO usuário (403) continua lá — não é dele para apagar.
-    if (!id.startsWith('blank-') && !id.startsWith('local-')) {
-      labelDraftService.removeDraftItem(id).catch((err) => {
-        console.error('Erro ao remover item do rascunho de etiquetas:', err)
+  // Remoção: só tira da tela — o retrato salvo é da fila REAL (nada ressuscita;
+  // nem mesmo registros de item de outro usuário, que não existem mais no novo
+  // modelo).
+  const removeFromQueue = useCallback(
+    (id: string) => {
+      setQueue((prev) => {
+        const next = prev.filter((i) => i.id !== id)
+        void labelDraftService.updateLatestAutoList(captureQueueSnapshot(next))
+        return next
       })
-    }
-  }, [])
+    },
+    [captureQueueSnapshot],
+  )
 
   // Edição de quantidade: aceita campo vazio/não numérico DURANTE a digitação
   // (sem forçar mínimo a cada tecla — digitar 3 sobre 1 não vira mais 13).
@@ -479,42 +483,28 @@ export default function LabelGenerationPage() {
     )
   }, [])
 
-  // Ao sair do campo (ou Enter): aplica o mínimo 1 e grava no rascunho.
-  // Item de OUTRO usuário (403) vira CÓPIA com owner do usuário atual — o novo
-  // id volta para a fila (updateDraftQuantity devolve o id efetivo).
-  const commitQueueQty = useCallback((id: string) => {
-    let finalQty = 1
-    setQueue((prev) =>
-      prev.map((i) => {
-        if (i.id !== id) return i
-        const n = Math.max(1, Math.floor(Number(i.quantity) || 1))
-        finalQty = n
-        return { ...i, quantity: n }
-      }),
-    )
-    if (!id.startsWith('blank-') && !id.startsWith('local-')) {
-      labelDraftService
-        .updateDraftQuantity(id, finalQty)
-        .then((effectiveId) => {
-          if (effectiveId && effectiveId !== id) {
-            setQueue((prev) =>
-              prev.map((i) => (i.id === id ? { ...i, id: effectiveId, ownedByOther: false } : i)),
-            )
-          }
+  // Ao sair do campo (ou Enter): aplica o mínimo 1 e atualiza o salvamento
+  // automático MAIS RECENTE com o retrato da fila (mesmo que o código esteja
+  // num salvamento mais antigo — a spec exige exatamente isso).
+  const commitQueueQty = useCallback(
+    (id: string) => {
+      setQueue((prev) => {
+        const next = prev.map((i) => {
+          if (i.id !== id) return i
+          const n = Math.max(1, Math.floor(Number(i.quantity) || 1))
+          return { ...i, quantity: n }
         })
-        .catch((err) => {
-          console.error('Erro ao atualizar quantidade no rascunho de etiquetas:', err)
-        })
-    }
-  }, [])
+        void labelDraftService.updateLatestAutoList(captureQueueSnapshot(next))
+        return next
+      })
+    },
+    [captureQueueSnapshot],
+  )
 
-  // Limpa a fila inteira (botão 'Limpar fila') e apaga o rascunho no servidor.
+  // Limpa a fila inteira (botão 'Limpar fila'): só a tela — as listas salvas
+  // ficam intocadas (o retrato é histórico, não espelho da fila).
   const clearQueue = useCallback(() => {
     setQueue([])
-    labelDraftService.clearDraft().catch((err) => {
-      console.error('Erro ao limpar o rascunho de etiquetas:', err)
-      toast({ title: 'Fila limpa na tela, mas falhou ao limpar o rascunho salvo.' })
-    })
   }, [])
 
   // ---------- Histórico: modal de detalhe e 'Recarregar' ----------
@@ -558,21 +548,16 @@ export default function LabelGenerationPage() {
           })
           return
         }
-        // Mesmo fluxo do lote: local no topo, grava no rascunho e troca o id.
-        const localItems = fresh.map((p) => toQueueItem(p))
-        setQueue((prev) => [...localItems, ...prev])
-        for (let idx = 0; idx < fresh.length; idx++) {
-          const p = fresh[idx]
-          const localItem = localItems[idx]
-          labelDraftService
-            .addDraftItem(p.id, p, localItem.quantity, nextSeq())
-            .then((draftId) => {
-              setQueue((cur) => cur.map((i) => (i.id === localItem.id ? { ...i, id: draftId } : i)))
-            })
-            .catch((err) => {
-              console.error('Erro ao salvar item recarregado no rascunho:', err)
-            })
-        }
+        // Mesmo fluxo do lote: local no topo; cada item novo dispara um
+        // salvamento automático (retrato da fila após cada inserção).
+        setQueue((prev) => {
+          let acc = prev
+          for (const p of fresh) {
+            acc = [toQueueItem(p), ...acc]
+            void labelDraftService.saveAutoList(captureQueueSnapshot(acc))
+          }
+          return acc
+        })
         toast({
           title: `${fresh.length} produto(s) devolvido(s) à fila de impressão (de ${payload.items.length} da impressão).`,
         })
@@ -583,7 +568,7 @@ export default function LabelGenerationPage() {
         setReloadingHistory(null)
       }
     },
-    [queuedProductIds, toQueueItem],
+    [queuedProductIds, toQueueItem, captureQueueSnapshot],
   )
 
   // Histórico de impressões: chamado pelo LabelPrintModal no clique de
@@ -701,22 +686,16 @@ export default function LabelGenerationPage() {
           prev.filter((i) => i.type === 'product' && i.productId).map((i) => i.productId as string),
         )
         const fresh = matched.filter((p) => !already.has(p.id))
-        // Persiste cada novo item do lote no rascunho (sem botão).
+        // Cada código NOVO do lote dispara um salvamento automático — retrato
+        // da fila acumulada naquele ponto, na ordem de exibição (o primeiro do
+        // lote fica no topo como na tela).
         const localItems = fresh.map((p) => toQueueItem(p))
-        for (let idx = 0; idx < fresh.length; idx++) {
-          const p = fresh[idx]
-          const localItem = localItems[idx]
-          localIdByProductIdRef.current.set(p.id, localItem.id)
-          labelDraftService
-            .addDraftItem(p.id, p, localItem.quantity, nextSeq())
-            .then((draftId) => {
-              setQueue((cur) => cur.map((i) => (i.id === localItem.id ? { ...i, id: draftId } : i)))
-            })
-            .catch((err) => {
-              console.error('Erro ao salvar item do lote no rascunho:', err)
-            })
+        let acc = prev
+        for (const localItem of localItems) {
+          acc = [localItem, ...acc]
+          void labelDraftService.saveAutoList(captureQueueSnapshot(acc))
         }
-        return [...localItems, ...prev]
+        return acc
       })
       toast({
         title: `${result.matchedCount} produto(s) adicionado(s) de ${result.totalInputCodes} códigos da lista; ${result.unmatchedCount} sem correspondência.`,
@@ -760,20 +739,29 @@ export default function LabelGenerationPage() {
 
         <div className="flex flex-col items-start md:items-end gap-1.5">
           <div className="flex flex-wrap items-center gap-2">
-            {/* v0.0.310: rascunho NÃO carrega sozinho — o botão abre a seleção
-                com UM RASCUNHO POR OPERADOR (nome, data/hora do último
-                salvamento e nº de itens). Clicar num deles carrega a fila
-                daquele rascunho; assumir o de outro não apaga o original. */}
+            {/* v0.0.341: salvamentos em LISTAS — 'Salvar rascunho' pede título
+                (máx. 5 por usuário); 'Carregar salvamento' abre o modal em
+                dois níveis (usuários → rascunhos nomeados + automáticas). */}
             <Button
               type="button"
               variant="outline"
-              onClick={openDraftOwners}
-              disabled={draftLoading}
+              onClick={() => setSaveModalOpen(true)}
+              disabled={queue.length === 0}
               className="border-[#7A5C2E] text-[#7A5C2E] bg-[#FDFBF7] hover:bg-[#F3EAD8] font-semibold"
-              aria-label="Carregar um rascunho salvo da fila de etiquetas"
+              aria-label="Salvar a fila atual como rascunho nomeado"
+            >
+              <Save className="h-4 w-4 mr-1.5" />
+              Salvar rascunho
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setLoadModalOpen(true)}
+              className="border-[#7A5C2E] text-[#7A5C2E] bg-[#FDFBF7] hover:bg-[#F3EAD8] font-semibold"
+              aria-label="Carregar um salvamento da fila de etiquetas"
             >
               <FolderOpen className="h-4 w-4 mr-1.5" />
-              {draftLoading ? 'Carregando…' : 'Carregar rascunho'}
+              Carregar salvamento
             </Button>
             <Button
               type="button"
@@ -1171,9 +1159,8 @@ export default function LabelGenerationPage() {
                 {queue.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="py-10 text-center text-[#6B655E]">
-                      {draftLoading
-                        ? 'Carregando rascunho…'
-                        : 'Fila vazia. Adicione produtos pela busca, etiquetas em branco ou use o botão Carregar rascunho.'}
+                      Fila vazia. Adicione produtos pela busca, etiquetas em branco ou carregue um
+                      salvamento.
                     </td>
                   </tr>
                 ) : (
@@ -1401,44 +1388,21 @@ export default function LabelGenerationPage() {
         calibrationSheet
       />
 
-      {/* v0.0.310: seleção de rascunho — UM POR OPERADOR (dono, data/hora e nº de itens) */}
-      <Dialog open={draftOwnersOpen} onOpenChange={setDraftOwnersOpen}>
-        <DialogContent className="sm:max-w-lg bg-white">
-          <DialogHeader>
-            <DialogTitle>Carregar rascunho</DialogTitle>
-            <DialogDescription>
-              Rascunhos salvos por operador. Assumir o de outro NÃO apaga o dele — as suas
-              alterações passam a ficar salvas no SEU rascunho.
-            </DialogDescription>
-          </DialogHeader>
-          {draftOwnersLoading ? (
-            <p className="py-6 text-center text-sm text-[#6B655E]">Buscando rascunhos…</p>
-          ) : draftOwners.length === 0 ? (
-            <p className="py-6 text-center text-sm text-[#6B655E]">
-              Nenhum rascunho salvo no momento.
-            </p>
-          ) : (
-            <ul className="max-h-80 overflow-y-auto divide-y divide-[#F3EAD8]">
-              {draftOwners.map((o) => (
-                <li key={o.ownerId}>
-                  <button
-                    type="button"
-                    onClick={() => handleLoadDraft(o)}
-                    disabled={draftLoading}
-                    className="w-full text-left px-3 py-2.5 hover:bg-[#F3EAD8] focus-visible:outline-2 focus-visible:outline-[#7A5C2E] transition-colors disabled:opacity-50"
-                  >
-                    <span className="font-semibold text-sm text-[#2D2A26]">{o.ownerName}</span>
-                    <span className="block text-xs text-[#6B655E] mt-0.5">
-                      {o.updatedAt ? formatDateTime(o.updatedAt) : 'sem data'} — {o.itemCount}{' '}
-                      {o.itemCount === 1 ? 'item' : 'itens'}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </DialogContent>
-      </Dialog>
+      {/* v0.0.341: salvamento NOMEADO — retrato da fila atual, título obrigatório */}
+      <SaveDraftModal
+        open={saveModalOpen}
+        onOpenChange={setSaveModalOpen}
+        itemCount={queue.filter((i) => i.type === 'product').length}
+        getSnapshot={() => captureQueueSnapshot()}
+        onSave={(title) => labelDraftService.saveNamedList(captureQueueSnapshot(), title)}
+      />
+
+      {/* v0.0.341: carregamento em dois níveis (usuários → listas salvas) */}
+      <LoadSavedListModal
+        open={loadModalOpen}
+        onOpenChange={setLoadModalOpen}
+        onLoad={(list) => confirmLoadSavedList(list)}
+      />
 
       {/* v0.0.310: modal de detalhe da impressão do histórico (fecha com X ou clique fora) */}
       <Dialog open={!!historyDetail} onOpenChange={(open) => !open && setHistoryDetail(null)}>

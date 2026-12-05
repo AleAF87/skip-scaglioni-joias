@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-04T19:03:40.516Z",
+  "generatedAt": "2026-12-05T18:26:52.893Z",
   "collections": [
     {
       "name": "users",
@@ -2784,7 +2784,7 @@
           "type": "select",
           "required": true,
           "system": false,
-          "selectValues": ["draft", "history"]
+          "selectValues": ["draft", "history", "draft_list", "auto_list"]
         },
         {
           "name": "product_id",
@@ -2829,6 +2829,12 @@
           "required": false,
           "system": false,
           "autodateTriggers": ["onCreate", "onUpdate"]
+        },
+        {
+          "name": "title",
+          "type": "text",
+          "required": false,
+          "system": false
         }
       ],
       "indexes": []

@@ -4,42 +4,56 @@ import { normalizeCodeForComparison } from '@/lib/barcodeBatchMatcher'
 import type { Product } from '@/types'
 
 /**
- * Rascunho da geração de etiquetas + histórico de impressões — persistência no
- * PocketBase, no mesmo modelo da maleta (reseller_delivery_drafts /
- * deliveryDraftService): um registro por item, salvo automaticamente (sem botão).
- * Coleção `label_generation_records` (migrações 20261128120001 e 20261128120002).
+ * Salvamentos da geração de etiquetas — coleção `label_generation_records`
+ * (PocketBase). v0.0.341: NOVO modelo de rascunhos — todas as listas salvas
+ * guardam SOMENTE código do produto + quantidade, NA ORDEM DE EXIBIÇÃO da fila
+ * (do topo para baixo), sem etiquetas em branco. Cada salvamento é UM registro
+ * (um retrato da fila inteira), nunca um registro por item.
  *
- * kind = 'draft'   → item da fila atual (payload_json = snapshot do produto).
- * kind = 'history' → impressão realizada (payload_json = { items, contentOptions,
- *                    templateId, printedAt }). Máx. 10 registros; não grava quando
- *                    a lista de produtos+quantidades é idêntica à última impressão.
+ * kind = 'draft_list' → rascunho NOMEADO (título), máx. 5 por usuário. O dono
+ *                       pode carregar e excluir; os demais só visualizar/carregar.
+ * kind = 'auto_list'  → salvamento AUTOMÁTICO: criado quando entra um código
+ *                       novo na fila; alteração de quantidade/removeção atualiza
+ *                       o mais recente; mantém apenas as últimas 10 por usuário.
+ * kind = 'history'    → impressão realizada (intocado — dedupe e cap de 10).
+ * kind = 'draft'      → modelo antigo (um registro por item) — não é mais
+ *                       gravado nem lido; registros antigos permanecem no banco.
  *
- * v0.0.308 — rascunho carregado SÓ por botão:
- *  - A lista NÃO carrega sozinha ao abrir a página (evita conflito quando duas
- *    pessoas usam a página ao mesmo tempo). Carregar é uma ação do botão
- *    'Carregar rascunho', que mostra de quem é (nome + data da última gravação).
- *  - Qualquer usuário pode assumir o rascunho: a partir daí, os itens que ele
- *    incluir/alterar vão com owner = ID DELE — o rascunho do operador original
- *    continua intacto (leitura liberada, escrita só do dono).
- *
- * v0.0.310 — rascunhos POR OPERADOR:
- *  - 'Carregar rascunho' abre uma SELEÇÃO listando cada operador com rascunho
- *    (nome do dono, data/hora do último salvamento e nº de itens). Clicar
- *    carrega aquele rascunho (listDraftByOwner). Assumir o de outro NÃO apaga
- *    o dele: novas alterações gravam com owner = usuário logado.
- *  - draftOwners lista os rascunhos existentes (um por dono).
+ * Regras da coleção: leitura livre para autenticados; escrita só do dono.
+ * Carregar um retrato reproduz EXATAMENTE a fila de quem salvou — carregar
+ * traz os dados ATUAIS dos produtos (resolvidos na hora pelo código).
  */
 
-export interface LabelDraftItem {
-  id: string // id do registro do rascunho no PocketBase
-  /** Snapshot do produto na hora da inclusão (como o product_json da maleta). */
-  product_json: unknown
+export interface DraftListEntry {
+  /** Código do produto como exibido na fila (código, SKU ou código de barras). */
+  code: string
   quantity: number
-  added_seq: number
-  /** Nome de quem incluiu o item (owner expandido) — informativo. */
-  ownerName?: string
-  /** true = registro de OUTRO usuário: editar/apagar falha (403) e vira cópia própria. */
-  ownedByOther: boolean
+}
+
+/** Conteúdo gravado em payload_json dos salvamentos de lista. */
+export interface SavedListPayload {
+  items: DraftListEntry[]
+  savedAt: string
+}
+
+/** Um salvamento (nomeado ou automático) já com o payload interpretado. */
+export interface SavedListRecord {
+  id: string
+  kind: 'draft_list' | 'auto_list'
+  title: string
+  ownerId: string
+  ownerName: string
+  updatedAt: string | null
+  items: DraftListEntry[]
+}
+
+/** Um usuário que tem salvamentos (nível 1 do modal de carregamento). */
+export interface SavedListOwnerSummary {
+  ownerId: string
+  ownerName: string
+  updatedAt: string | null
+  namedCount: number
+  autoCount: number
 }
 
 export interface LabelHistoryPayload {
@@ -49,26 +63,16 @@ export interface LabelHistoryPayload {
   printedAt: string
 }
 
-/** Metadados do rascunho (de quem é e quando foi salvo pela última vez). */
-export interface DraftInfo {
-  ownerName: string
-  updatedAt: string | null
-}
-
-/** Um rascunho na seleção do botão 'Carregar rascunho' (um por operador). */
-export interface DraftOwnerSummary {
-  ownerId: string
-  ownerName: string
-  updatedAt: string | null
-  itemCount: number
-}
+/** Limite de rascunhos NOMEADOS por usuário. */
+export const NAMED_DRAFT_LIMIT = 5
+/** Limite de salvamentos automáticos por usuário (os mais antigos saem). */
+export const AUTO_LIST_LIMIT = 10
 
 interface LabelRecord {
   id: string
-  kind: 'draft' | 'history'
-  product_id?: string
+  kind: 'draft' | 'history' | 'draft_list' | 'auto_list'
+  title?: string
   quantity?: number
-  selling_price?: number
   added_seq?: number
   payload_json: unknown
   created?: string
@@ -97,6 +101,26 @@ function parsePayload(raw: LabelRecord['payload_json']): unknown {
   return raw
 }
 
+/** Código em branco / sem código — NUNCA entra em nenhum salvamento. */
+export function isBlankCode(code: string): boolean {
+  const v = (code || '').trim()
+  return !v || v === '(em branco)' || v === '(sem código)'
+}
+
+/** Normaliza uma fila para o formato salvo: só código + quantidade, SEM brancos. */
+function sanitizeItems(raw: unknown): DraftListEntry[] {
+  const payload = raw as SavedListPayload | null
+  if (!payload || !Array.isArray(payload.items)) return []
+  const out: DraftListEntry[] = []
+  for (const it of payload.items) {
+    const code = (it?.code ?? '').trim()
+    if (isBlankCode(code)) continue
+    const qty = Math.max(1, Math.floor(Number(it?.quantity) || 1))
+    out.push({ code, quantity: qty })
+  }
+  return out
+}
+
 /** Nome exibível do usuário (nome → e-mail → 'usuário'). */
 function userDisplayName(user?: { name?: string; email?: string } | null): string {
   if (user?.name?.trim()) return user.name.trim()
@@ -104,21 +128,41 @@ function userDisplayName(user?: { name?: string; email?: string } | null): strin
   return 'usuário'
 }
 
+function meId(): string {
+  return pb.authStore.record?.id || ''
+}
+
+function recordToList(rec: LabelRecord, kind: 'draft_list' | 'auto_list'): SavedListRecord {
+  return {
+    id: rec.id,
+    kind,
+    title:
+      kind === 'draft_list'
+        ? (rec.title || '').trim() || 'Rascunho sem título'
+        : 'Salvamento automático',
+    ownerId: rec.owner || '',
+    ownerName: userDisplayName(rec.expand?.owner),
+    updatedAt: rec.updated || rec.created || null,
+    items: sanitizeItems(parsePayload(rec.payload_json)),
+  }
+}
+
 export const labelDraftService = {
   /**
-   * Lista os rascunhos existentes, UM POR OPERADOR (dono): nome, data/hora do
-   * último salvamento e nº de itens — para a seleção do botão 'Carregar
-   * rascunho'. Leitura liberada a todos autenticados (regra da coleção).
+   * Lista os usuários que têm salvamentos (nomeados e/ou automáticos) — nível 1
+   * do modal de carregamento. Leitura liberada a todos autenticados.
    */
-  async draftOwners(): Promise<DraftOwnerSummary[]> {
-    // Sem `fields`: no PocketBase o filtro de campos descarta o expand.owner
-    // (mesma causa do bug corrigido na v0.0.308 em getDraftInfo).
+  async listOwners(): Promise<SavedListOwnerSummary[]> {
     const records = await pb.collection(COLLECTION).getFullList<LabelRecord>({
-      filter: `kind = 'draft'`,
+      // Sem `fields`: no PocketBase o filtro de campos descarta o expand.owner.
+      filter: `kind = 'draft_list' || kind = 'auto_list'`,
       sort: '-updated,id',
       expand: 'owner',
     })
-    const byOwner = new Map<string, { name: string; updatedAt: string; count: number }>()
+    const byOwner = new Map<
+      string,
+      { name: string; updatedAt: string; named: number; auto: number }
+    >()
     for (const rec of records) {
       const key = rec.owner || 'sem-dono'
       const stamp = rec.updated || rec.created || ''
@@ -127,11 +171,13 @@ export const labelDraftService = {
         byOwner.set(key, {
           name: userDisplayName(rec.expand?.owner),
           updatedAt: stamp,
-          count: 1,
+          named: rec.kind === 'draft_list' ? 1 : 0,
+          auto: rec.kind === 'auto_list' ? 1 : 0,
         })
       } else {
         if (stamp > cur.updatedAt) cur.updatedAt = stamp
-        cur.count += 1
+        if (rec.kind === 'draft_list') cur.named += 1
+        else cur.auto += 1
       }
     }
     return [...byOwner.entries()]
@@ -139,174 +185,171 @@ export const labelDraftService = {
         ownerId,
         ownerName: v.name,
         updatedAt: v.updatedAt || null,
-        itemCount: v.count,
+        namedCount: v.named,
+        autoCount: v.auto,
       }))
       .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
   },
 
   /**
-   * Carrega TODA a fila de rascunho (ordem de inclusão) — chamado APENAS pelo
-   * botão 'Carregar rascunho'. Troca a fila atual por essa (assume o rascunho).
+   * Lista TODOS os salvamentos de UM usuário: rascunhos nomeados e as últimas
+   * salvamentos automáticos, mais recentes primeiro (níveis 2/3 do modal).
    */
-  async listDraft(): Promise<LabelDraftItem[]> {
-    const records = await pb.collection(COLLECTION).getFullList<LabelRecord>({
-      filter: `kind = 'draft'`,
-      sort: 'added_seq,id',
-      expand: 'owner',
-    })
-    const me = pb.authStore.record?.id || ''
-    // Dedupe por produto: quando outro usuário assumiu e editou a quantidade,
-    // existe o registro ORIGINAL (do primeiro operador) e a CÓPIA (dono atual).
-    // Mantém só a cópia mais recente — a fila nunca duplica o mesmo produto.
-    const kept = new Map<string, LabelRecord>()
-    for (const rec of records) {
-      const key = rec.product_id || rec.id
-      const cur = kept.get(key)
-      if (!cur || (rec.updated || rec.created || '') > (cur.updated || cur.created || '')) {
-        kept.set(key, rec)
-      }
-    }
-    const ordered = [...kept.values()].sort((a, b) => {
-      const sa = Number(a.added_seq) || 0
-      const sb = Number(b.added_seq) || 0
-      if (sa !== sb) return sa - sb
-      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
-    })
-    const items: LabelDraftItem[] = []
-    for (const rec of ordered) {
-      const payload = parsePayload(rec.payload_json)
-      if (!payload) continue
-      items.push({
-        id: rec.id,
-        product_json: payload,
-        quantity: Math.max(1, Math.floor(Number(rec.quantity) || 1)),
-        added_seq: Number(rec.added_seq) || 0,
-        ownerName: userDisplayName(rec.expand?.owner),
-        ownedByOther: Boolean(me) && rec.owner !== me,
-      })
-    }
-    return items
-  },
-
-  /**
-   * Carrega o rascunho de UM operador específico (dono) — usado pela seleção
-   * do botão 'Carregar rascunho' (um rascunho por operador). Assumir o
-   * rascunho de outro NÃO apaga o dele: a partir daí as alterações do usuário
-   * atual gravam com owner = ID DELE (itens novos/cópias).
-   */
-  async listDraftByOwner(ownerId: string): Promise<LabelDraftItem[]> {
+  async listSavedLists(ownerId: string): Promise<SavedListRecord[]> {
     if (!ownerId) return []
     const records = await pb.collection(COLLECTION).getFullList<LabelRecord>({
-      filter: `kind = 'draft' && owner = '${ownerId}'`,
-      sort: 'added_seq,id',
+      filter: `(kind = 'draft_list' || kind = 'auto_list') && owner = '${ownerId}'`,
+      sort: '-updated,id',
       expand: 'owner',
     })
-    const me = pb.authStore.record?.id || ''
-    // Mesmo dedupe por produto do listDraft: uma cópia (dono atual) nunca
-    // duplica o registro ORIGINAL do produto no mesmo rascunho.
-    const kept = new Map<string, LabelRecord>()
+    const lists: SavedListRecord[] = []
     for (const rec of records) {
-      const key = rec.product_id || rec.id
-      const cur = kept.get(key)
-      if (!cur || (rec.updated || rec.created || '') > (cur.updated || cur.created || '')) {
-        kept.set(key, rec)
-      }
+      if (rec.kind !== 'draft_list' && rec.kind !== 'auto_list') continue
+      lists.push(recordToList(rec, rec.kind))
     }
-    const ordered = [...kept.values()].sort((a, b) => {
-      const sa = Number(a.added_seq) || 0
-      const sb = Number(b.added_seq) || 0
-      if (sa !== sb) return sa - sb
-      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
-    })
-    const items: LabelDraftItem[] = []
-    for (const rec of ordered) {
-      const payload = parsePayload(rec.payload_json)
-      if (!payload) continue
-      items.push({
-        id: rec.id,
-        product_json: payload,
-        quantity: Math.max(1, Math.floor(Number(rec.quantity) || 1)),
-        added_seq: Number(rec.added_seq) || 0,
-        ownerName: userDisplayName(rec.expand?.owner),
-        ownedByOther: Boolean(me) && rec.owner !== me,
-      })
-    }
-    return items
-  },
-
-  /** Adiciona um item ao rascunho (owner = usuário logado, SEMPRE). */
-  async addDraftItem(
-    productId: string,
-    payload: unknown,
-    quantity: number,
-    addedSeq?: number,
-  ): Promise<string> {
-    const created = await pb.collection(COLLECTION).create<LabelRecord>({
-      owner: pb.authStore.record?.id,
-      kind: 'draft',
-      product_id: productId,
-      quantity,
-      added_seq: addedSeq ?? Date.now(),
-      payload_json: JSON.stringify(payload),
-    })
-    return created.id
+    // Nomeados primeiro (mais recentes primeiro), depois os automáticos.
+    const named = lists.filter((l) => l.kind === 'draft_list')
+    const autos = lists.filter((l) => l.kind === 'auto_list').slice(0, AUTO_LIST_LIMIT)
+    return [...named, ...autos]
   },
 
   /**
-   * Grava a quantidade do item no rascunho (owner = usuário logado). Se o
-   * registro é de OUTRO usuário (403 na update), grava uma CÓPIA com owner do
-   * usuário atual e devolve o novo id — o registro original permanece intacto
-   * (o rascunho do operador original nunca é apagado).
+   * Rascunhos NOMEADOS do usuário logado (mais recentes primeiro) — usado pelo
+   * modal de salvar (mostra os existentes + limite de 5 e permite excluir).
    */
-  async updateDraftQuantity(draftId: string, quantity: number): Promise<string | null> {
+  async listMyNamedLists(): Promise<SavedListRecord[]> {
+    return this.listSavedLists(meId()).then((all) => all.filter((l) => l.kind === 'draft_list'))
+  },
+
+  /**
+   * Salva um rascunho NOMEADO (retrato da fila, sem etiquetas em branco).
+   * Devolve { ok: false, reason: 'limit' } quando o usuário já tem 5 nomeados —
+   * a UI informa o limite e permite excluir um existente para abrir espaço.
+   */
+  async saveNamedList(
+    items: DraftListEntry[],
+    title: string,
+  ): Promise<{ ok: true; id: string } | { ok: false; reason: 'limit' | 'error' }> {
     try {
-      await pb.collection(COLLECTION).update(draftId, { quantity })
-      return draftId
+      const cleanTitle = (title || '').trim()
+      if (!cleanTitle) return { ok: false, reason: 'error' }
+      const mine = await pb.collection(COLLECTION).getFullList<LabelRecord>({
+        filter: `kind = 'draft_list' && owner = '${meId()}'`,
+        fields: 'id',
+      })
+      if (mine.length >= NAMED_DRAFT_LIMIT) return { ok: false, reason: 'limit' }
+      const created = await pb.collection(COLLECTION).create<LabelRecord>({
+        owner: meId(),
+        kind: 'draft_list',
+        title: cleanTitle.slice(0, 120),
+        payload_json: JSON.stringify({
+          items: sanitizeItems({ items }),
+          savedAt: new Date().toISOString(),
+        } satisfies SavedListPayload),
+      })
+      return { ok: true, id: created.id }
     } catch (err) {
-      if (!isForbidden(err)) throw err
-      const src = await pb.collection(COLLECTION).getOne<LabelRecord>(draftId)
-      const copy = await pb.collection(COLLECTION).create<LabelRecord>({
-        owner: pb.authStore.record?.id,
-        kind: 'draft',
-        product_id: src.product_id,
-        quantity,
-        added_seq: src.added_seq,
-        payload_json: JSON.stringify(parsePayload(src.payload_json)),
-      })
-      return copy.id
+      console.error('Erro ao salvar rascunho nomeado de etiquetas:', err)
+      return { ok: false, reason: 'error' }
     }
   },
 
   /**
-   * Apaga o item do rascunho (owner = usuário logado). Se o registro é de
-   * OUTRO usuário (403 no delete), apenas marca — a remoção dele aparece como
-   * cópia própria com quantity 0? NÃO: o item fica APENAS na fila local da
-   * pessoa; o registro original (do operador original) permanece intacto.
-   * Devolve true quando apagou de fato.
+   * Salvamento AUTOMÁTICO NOVO — chamado quando entra um CÓDIGO NOVO na fila:
+   * grava um retrato da fila inteira naquele momento e mantém apenas as 10
+   * listas automáticas mais recentes do usuário (a mais antiga sai).
    */
-  async removeDraftItem(draftId: string): Promise<boolean> {
+  async saveAutoList(items: DraftListEntry[]): Promise<void> {
     try {
-      await pb.collection(COLLECTION).delete(draftId)
+      const clean = sanitizeItems({ items })
+      if (clean.length === 0) return
+      await pb.collection(COLLECTION).create<LabelRecord>({
+        owner: meId(),
+        kind: 'auto_list',
+        payload_json: JSON.stringify({
+          items: clean,
+          savedAt: new Date().toISOString(),
+        } satisfies SavedListPayload),
+      })
+      // Mantém apenas as 10 automáticas mais recentes (minhas).
+      const mine = await pb.collection(COLLECTION).getFullList<LabelRecord>({
+        filter: `kind = 'auto_list' && owner = '${meId()}'`,
+        sort: '-created,id',
+        fields: 'id',
+      })
+      const excess = mine.length - AUTO_LIST_LIMIT
+      for (let i = 0; i < excess; i++) {
+        const victim = mine[mine.length - 1 - i]
+        if (!victim) continue
+        try {
+          await pb.collection(COLLECTION).delete(victim.id)
+        } catch (err) {
+          if (!isForbidden(err)) throw err
+        }
+      }
+    } catch (err) {
+      console.error('Erro no salvamento automático da fila de etiquetas:', err)
+    }
+  },
+
+  /**
+   * Atualiza o salvamento automático mais RECENTE do usuário logado com um
+   * novo retrato da fila — usado em alteração de quantidade e remoção (mesmo
+   * que o código afetado esteja num salvamento mais antigo). Se o usuário
+   * ainda não tem automático nenhum (ex.: assumiu a fila carregando a de
+   * outro), cria um.
+   */
+  async updateLatestAutoList(items: DraftListEntry[]): Promise<void> {
+    try {
+      const clean = sanitizeItems({ items })
+      if (clean.length === 0) return
+      const mine = await pb.collection(COLLECTION).getFullList<LabelRecord>({
+        filter: `kind = 'auto_list' && owner = '${meId()}'`,
+        sort: '-updated,id',
+        fields: 'id',
+      })
+      const latest = mine[0]
+      const payload = JSON.stringify({
+        items: clean,
+        savedAt: new Date().toISOString(),
+      } satisfies SavedListPayload)
+      if (latest) {
+        await pb.collection(COLLECTION).update(latest.id, { payload_json: payload })
+        return
+      }
+      await pb.collection(COLLECTION).create<LabelRecord>({
+        owner: meId(),
+        kind: 'auto_list',
+        payload_json: payload,
+      })
+    } catch (err) {
+      console.error('Erro ao atualizar o salvamento automático de etiquetas:', err)
+    }
+  },
+
+  /** Busca UM salvamento pelo id (para carregar). */
+  async loadList(id: string): Promise<SavedListRecord | null> {
+    try {
+      const rec = await pb.collection(COLLECTION).getOne<LabelRecord>(id, { expand: 'owner' })
+      if (rec.kind !== 'draft_list' && rec.kind !== 'auto_list') return null
+      return recordToList(rec, rec.kind)
+    } catch (err) {
+      console.error('Erro ao carregar lista salva de etiquetas:', err)
+      return null
+    }
+  },
+
+  /**
+   * Exclui um salvamento. Só o dono consegue (403 nos demais) — devolve true
+   * quando excluiu de fato.
+   */
+  async deleteList(id: string): Promise<boolean> {
+    try {
+      await pb.collection(COLLECTION).delete(id)
       return true
     } catch (err) {
       if (!isForbidden(err)) throw err
-      return false // registro de outro usuário — permanece no PocketBase
-    }
-  },
-
-  /** Limpa TODA a fila de rascunho (fila zerada / troca de gabarito etc.). */
-  async clearDraft(): Promise<void> {
-    const records = await pb.collection(COLLECTION).getFullList<LabelRecord>({
-      filter: `kind = 'draft'`,
-      fields: 'id,owner',
-    })
-    for (const rec of records) {
-      if (rec.owner && rec.owner !== pb.authStore.record?.id) continue // não é dele
-      try {
-        await pb.collection(COLLECTION).delete(rec.id)
-      } catch {
-        /* 403 — registro de outro usuário: não é dele, segue */
-      }
+      return false
     }
   },
 
@@ -339,7 +382,7 @@ export const labelDraftService = {
       }
 
       await pb.collection(COLLECTION).create<LabelRecord>({
-        owner: pb.authStore.record?.id,
+        owner: meId(),
         kind: 'history',
         payload_json: JSON.stringify({
           items,
@@ -376,15 +419,14 @@ export const labelDraftService = {
   },
 
   /**
-   * Resolve UM item do histórico de volta ao produto da fila (para o botão
-   * 'Recarregar'): tenta pelo product_id do rascunho original e, na falta,
-   * pelos códigos registrados na impressão (mesma tolerância da busca:
-   * zeros à esquerda, maiúsculas/minúsculas e espaços). Devolve null quando
-   * o produto não é mais encontrado (excluído, código trocado).
+   * Resolve UM item salvo de volta ao produto ATUAL da fila: tenta pelos
+   * códigos registrados com a tolerância da busca (zeros à esquerda,
+   * maiúsculas/minúsculas e espaços). Devolve null quando o produto não é
+   * mais encontrado (excluído, código trocado) — a carga o ignora com aviso.
    */
   async resolveHistoryProduct(item: { code: string }): Promise<Product | null> {
     const code = (item.code || '').trim()
-    if (!code || code === '(em branco)' || code === '(sem código)') return null
+    if (isBlankCode(code)) return null
     const norm = normalizeCodeForComparison(code)
     if (!norm) return null
     const strip = (v: string) => v.replace(/\s+/g, ' ').trim().toLowerCase()
