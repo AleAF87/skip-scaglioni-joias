@@ -1,19 +1,9 @@
 import React, { useState, useEffect } from 'react'
-import pb from '@/lib/pocketbase/client'
 import { useAuth } from '@/contexts/AuthContext'
 import { exportProductsBackup } from '@/lib/productsBackupExport'
 import { productService } from '@/services/productService'
-import { productCreationService } from '@/services/productCreationService'
-import {
-  Product,
-  ProductType,
-  ProductMaterial,
-  ProductSize,
-  Brand,
-  ProductCategory,
-  ResellerStockItem,
-} from '@/types'
-import { resellerStockService } from '@/services/resellerStockService'
+import { Product, ProductType, ProductMaterial, ProductSize } from '@/types'
+import StockProductEditModal from '@/components/products/StockProductEditModal'
 import {
   formatCurrency,
   formatDate,
@@ -52,7 +42,6 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
-  Camera,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
@@ -67,14 +56,11 @@ import {
   Eye,
   EyeOff,
   Barcode,
-  Check,
   Loader2,
-  RefreshCw,
-  Lock,
-  Unlock,
   Star,
   Archive,
 } from 'lucide-react'
+import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
 import { BarcodeScannerModal } from '@/components/pos/BarcodeScannerModal'
 import { Link } from 'react-router-dom'
@@ -184,50 +170,15 @@ export default function StockInventory() {
   const [lightboxTitle, setLightboxTitle] = useState('')
   const [lightboxIndex, setLightboxIndex] = useState(0)
 
-  // Product edit modal
+  // Product edit modal (StockProductEditModal — formulário compartilhado, passo 3)
   const [editProductModalOpen, setEditProductModalOpen] = useState(false)
   const [editingProduct, setEditingProduct] = useState<Product | null>(null)
-  const [editExistingPhotos, setEditExistingPhotos] = useState<string[]>([])
-  const [editNewPhotoFiles, setEditNewPhotoFiles] = useState<{ file: File; preview: string }[]>([])
-  const [isSavingEdit, setIsSavingEdit] = useState(false)
-  const [productResellerStock, setProductResellerStock] = useState<ResellerStockItem[]>([])
-  const [loadingResellerStock, setLoadingResellerStock] = useState(false)
-  const [editPublishEcommerce, setEditPublishEcommerce] = useState(false)
   const [showInvestedColumn, setShowInvestedColumn] = useState(false)
   const [showProfitColumn, setShowProfitColumn] = useState(false)
   const [resellerAllocatedProductIds, setResellerAllocatedProductIds] = useState<Set<string>>(
     new Set(),
   )
   const [resellerStockMap, setResellerStockMap] = useState<Map<string, number>>(new Map())
-  const [editForm, setEditForm] = useState({
-    code: '',
-    description: '',
-    type: '',
-    material: '',
-    size: '',
-    target_audience: '',
-    invested_value: '',
-    selling_price: '',
-    qtde_inicial: '',
-    quantity: '',
-    minimum_quantity: '',
-    observations: '',
-    status: 'available',
-  })
-  // Campos novos do modal de edição da /estoque (v0.0.264): categorias multi-seleção,
-  // SKU com regenerar, marca, fornecedor, preço promocional e destaque no e-commerce
-  const [editBrands, setEditBrands] = useState<Brand[]>([])
-  const [editCategories, setEditCategories] = useState<ProductCategory[]>([])
-  const [editCategoriaIds, setEditCategoriaIds] = useState<string[]>([])
-  const [editSkuEcommerce, setEditSkuEcommerce] = useState('')
-  const [editSkuDirty, setEditSkuDirty] = useState(false)
-  const [isRegeneratingSku, setIsRegeneratingSku] = useState(false)
-  const [editMarcaId, setEditMarcaId] = useState('')
-  const [editFornecedor, setEditFornecedor] = useState('')
-  const [editPrecoPromocional, setEditPrecoPromocional] = useState('')
-  const [editDestaqueEcommerce, setEditDestaqueEcommerce] = useState(false)
-  // Estoque Inicial abre sempre bloqueado; botão (cadeado) libera a edição
-  const [editInitialStockLocked, setEditInitialStockLocked] = useState(true)
 
   useEffect(() => {
     loadAuxiliaries()
@@ -535,311 +486,6 @@ export default function StockInventory() {
     )
     setLightboxIndex(initialIdx)
     setLightboxOpen(true)
-  }
-
-  // Open Edit Product
-  const handleOpenEdit = async (p: Product) => {
-    setEditingProduct(p)
-    setEditExistingPhotos(p.photos ? [...p.photos] : [])
-    setEditNewPhotoFiles([])
-    setEditPublishEcommerce((p.qtde_loja_virtual || 0) > 0)
-    setEditSkuEcommerce((p.sku_ecommerce || '').trim())
-    setEditSkuDirty(false)
-    setEditMarcaId(p.marca_id || '')
-    setEditFornecedor(p.fornecedor || '')
-    setEditPrecoPromocional(p.preco_promocional ? String(p.preco_promocional) : '')
-    setEditDestaqueEcommerce(Boolean(p.destaque_ecommerce))
-    // Estoque Inicial sempre abre bloqueado; o botão de cadeado libera a edição
-    setEditInitialStockLocked(true)
-
-    // Estoque inicial gravado ou fallback sensato para quantity atual em memória (sem gravar no banco antes de salvar)
-    const initialStockVal =
-      typeof p.qtde_inicial === 'number' && !isNaN(p.qtde_inicial)
-        ? p.qtde_inicial
-        : (p.quantity ?? 0)
-
-    // Se o produto já possui minimum_quantity gravado, utiliza ele.
-    // Caso venha indefinido/nulo/zero, calcula 30% da quantidade inicial (no mínimo 1), nunca valor fixo.
-    const initialMinQty =
-      p.minimum_quantity && p.minimum_quantity > 0
-        ? p.minimum_quantity.toString()
-        : Math.max(1, Math.round(initialStockVal * 0.3)).toString()
-
-    setEditForm({
-      code: p.code,
-      // Pré-preenche com o nome exibido na lista (nome_produto tem prioridade sobre description),
-      // para que o usuário edite exatamente o nome que vê na coluna "NOME DO PRODUTO".
-      description: p.nome_produto?.trim() || p.description,
-      type: p.type || '',
-      material: p.material || '',
-      size: p.size || '',
-      target_audience: p.target_audience || '',
-      invested_value: p.invested_value ? p.invested_value.toString() : '',
-      selling_price: p.selling_price ? p.selling_price.toString() : '',
-      qtde_inicial: initialStockVal.toString(),
-      quantity: (p.quantity ?? 0).toString(),
-      minimum_quantity: initialMinQty,
-      observations: p.observations || '',
-      status: p.status || 'available',
-    })
-    setEditProductModalOpen(true)
-
-    // Carregar marcas, categorias e os vínculos já existentes da peça
-    loadEditMetadata(p.id)
-
-    // Carregar estoque desta peça em posse de revendedoras
-    setLoadingResellerStock(true)
-    try {
-      const items = await resellerStockService.getStockByProduct(p.id)
-      setProductResellerStock(items)
-    } catch (err) {
-      console.error('Erro ao carregar estoque em revendedoras para o produto:', err)
-      setProductResellerStock([])
-    } finally {
-      setLoadingResellerStock(false)
-    }
-  }
-
-  // Edit photo handlers
-  const handleAddEditPhotos = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!e.target.files || e.target.files.length === 0) return
-    const incoming = Array.from(e.target.files)
-    const newItems = incoming.map((file) => ({
-      file,
-      preview: URL.createObjectURL(file),
-    }))
-    setEditNewPhotoFiles((prev) => [...prev, ...newItems])
-    toast.success(`${incoming.length} nova(s) imagem(ns) adicionada(s).`)
-  }
-
-  const handleRemoveExistingPhoto = (index: number) => {
-    setEditExistingPhotos((prev) => prev.filter((_, i) => i !== index))
-  }
-
-  const handleMoveExistingPhoto = (index: number, direction: 'left' | 'right') => {
-    const targetIndex = direction === 'left' ? index - 1 : index + 1
-    if (targetIndex < 0 || targetIndex >= editExistingPhotos.length) return
-    const updated = [...editExistingPhotos]
-    const temp = updated[index]
-    updated[index] = updated[targetIndex]
-    updated[targetIndex] = temp
-    setEditExistingPhotos(updated)
-  }
-
-  const handleRemoveNewPhoto = (index: number) => {
-    setEditNewPhotoFiles((prev) => prev.filter((_, i) => i !== index))
-  }
-
-  // ===== Campos novos do modal de edição da /estoque (v0.0.264) =====
-
-  // Carrega marcas, categorias e os vínculos já existentes do produto
-  const loadEditMetadata = async (productId: string) => {
-    try {
-      const [brandList, catList, links] = await Promise.all([
-        productCreationService.getBrands(),
-        productCreationService.getCategories(),
-        productService.getProductCategoryLinks(productId).catch(() => []),
-      ])
-      setEditBrands(brandList)
-      setEditCategories(catList)
-      setEditCategoriaIds(links.map((l) => l.category))
-    } catch (err) {
-      console.warn('Erro ao carregar marcas/categorias na edição (estoque):', err)
-    }
-  }
-
-  const toggleEditCategory = (catId: string) => {
-    setEditCategoriaIds((prev) =>
-      prev.includes(catId) ? prev.filter((id) => id !== catId) : [...prev, catId],
-    )
-  }
-
-  /**
-   * Regenera a SKU e-commerce pela regra do servidor (tipo + metal + iniciais
-   * do nome + numerador, com anti-duplicidade) — igual ao cadastro/edição da
-   * página de produtos. Apenas PREENCHE o campo; gravação acontece ao salvar.
-   */
-  const handleRegenerateEditSku = async () => {
-    if (!editingProduct || isRegeneratingSku) return
-    const hints = productCreationService.deriveSkuHints(editCategoriaIds, editCategories)
-    if (!hints.tipo || !hints.metal) {
-      toast.error('Marque ao menos um Tipo e um Material para gerar a SKU.')
-      return
-    }
-    setIsRegeneratingSku(true)
-    try {
-      const res = await pb.send<{ sku: string; regra: string }>(
-        '/backend/v1/products/regenerate-sku',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            productId: editingProduct.id,
-            nome: editForm.description.trim() || editingProduct.description || '',
-            tipo: hints.tipo,
-            metal: hints.metal,
-          }),
-        },
-      )
-      if (res?.sku) {
-        setEditSkuEcommerce(res.sku)
-        setEditSkuDirty(true)
-        toast.success('SKU gerada: ' + res.sku)
-      } else {
-        toast.error('Não foi possível gerar a SKU (verifique Tipo/Material/nome).')
-      }
-    } catch (err: any) {
-      console.error(err)
-      toast.error('Erro ao regenerar SKU: ' + (err?.message || ''))
-    } finally {
-      setIsRegeneratingSku(false)
-    }
-  }
-
-  const handleMoveNewPhoto = (index: number, direction: 'left' | 'right') => {
-    const targetIndex = direction === 'left' ? index - 1 : index + 1
-    if (targetIndex < 0 || targetIndex >= editNewPhotoFiles.length) return
-    const updated = [...editNewPhotoFiles]
-    const temp = updated[index]
-    updated[index] = updated[targetIndex]
-    updated[targetIndex] = temp
-    setEditNewPhotoFiles(updated)
-  }
-
-  const handleSaveFullEdit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!editingProduct) return
-
-    const parsedQty = parseInt(editForm.quantity, 10)
-    const parsedInitQty = parseInt(editForm.qtde_inicial, 10)
-
-    if (isNaN(parsedQty) || parsedQty < 0) {
-      toast.error('Informe um estoque atual válido.')
-      return
-    }
-
-    // Estoque Atual Total (Físico + soma das posses em revendedoras, a mesma conta
-    // que o painel de divisão exibe) não pode superar o Estoque Inicial: para salvar,
-    // o usuário deve liberar a edição do Estoque Inicial e aumentá-lo.
-    const baseInitialQty =
-      !isNaN(parsedInitQty) && parsedInitQty >= 0
-        ? parsedInitQty
-        : (editingProduct.qtde_inicial ?? 0)
-    const totalEmRevendedoras = productResellerStock.reduce(
-      (acc, item) => acc + (item.quantity || 0),
-      0,
-    )
-    const totalAtualGeral = parsedQty + totalEmRevendedoras
-    if (totalAtualGeral > baseInitialQty) {
-      toast.error(
-        `O Estoque Atual Total (${totalAtualGeral}) não pode ser maior que o Estoque Inicial (${baseInitialQty}). Libere o Estoque Inicial (botão de cadeado) e aumente-o para salvar.`,
-      )
-      return
-    }
-
-    // Preço promocional não pode ser maior ou igual ao preço de venda
-    const normPromo = normalizeCurrencyValue(editPrecoPromocional)
-    const normSellingCheck = normalizeCurrencyValue(editForm.selling_price)
-    if (
-      normPromo !== null &&
-      normPromo > 0 &&
-      normSellingCheck !== null &&
-      normPromo >= normSellingCheck
-    ) {
-      toast.error('Preço promocional não pode ser maior ou igual ao preço de venda.')
-      return
-    }
-
-    setIsSavingEdit(true)
-    try {
-      const normInvested = normalizeCurrencyValue(editForm.invested_value)
-      const normSelling = normalizeCurrencyValue(editForm.selling_price)
-
-      // Código é imutável / bloqueado — preserva o código original da peça
-      // Campos independentes: estoque atual e estoque inicial são editados separadamente.
-      // NÃO recalcular minimum_quantity automaticamente na edição — preserva o gravado no cadastro se não foi editado manualmente.
-      const fields: Record<string, any> = {
-        code: editingProduct.code,
-        // A coluna da lista exibe nome_produto (com fallback para description):
-        // salvar os dois campos garante que o nome novo apareça imediatamente após o save.
-        description: editForm.description.trim(),
-        nome_produto: editForm.description.trim(),
-        type: editForm.type || '',
-        material: editForm.material || '',
-        size: editForm.size || '',
-        target_audience: editForm.target_audience || '',
-        invested_value: normInvested !== null ? normInvested : '',
-        selling_price: normSelling !== null ? normSelling : 0,
-        qtde_inicial:
-          !isNaN(parsedInitQty) && parsedInitQty >= 0
-            ? parsedInitQty
-            : (editingProduct.qtde_inicial ?? parsedQty),
-        quantity: parsedQty,
-        // Interruptor de publicação (flag 1/0): não é saldo, apenas publica ou não no e-commerce
-        qtde_loja_virtual: editPublishEcommerce ? 1 : 0,
-        // Preserva o mínimo gravado caso o usuário não tenha alterado manualmente
-        minimum_quantity:
-          editForm.minimum_quantity && parseInt(editForm.minimum_quantity, 10) > 0
-            ? parseInt(editForm.minimum_quantity, 10)
-            : editingProduct.minimum_quantity && editingProduct.minimum_quantity > 0
-              ? editingProduct.minimum_quantity
-              : Math.max(
-                  1,
-                  Math.round(
-                    (!isNaN(parsedInitQty) && parsedInitQty > 0 ? parsedInitQty : parsedQty) * 0.3,
-                  ),
-                ),
-        observations: editForm.observations,
-        status: parsedQty > 0 ? 'available' : 'unavailable',
-        // ===== Campos novos do modal da /estoque (v0.0.264) =====
-        marca_id: editMarcaId,
-        fornecedor: editFornecedor.trim(),
-        preco_promocional: normPromo !== null && normPromo > 0 ? normPromo : 0,
-        publicar_no_ecommerce: editPublishEcommerce,
-        destaque_ecommerce: editPublishEcommerce && editDestaqueEcommerce,
-        sku_ecommerce: editSkuEcommerce.trim(),
-      }
-
-      // Sincroniza type/material a partir das categorias marcadas: a PRIMEIRA
-      // marcada de cada grupo vira a principal nos campos únicos que alimentam
-      // SKU, relatórios e imports. Sem categoria correspondente, preserva o atual.
-      try {
-        const relIds = await productCreationService.resolveTypeMaterialIds(
-          editCategoriaIds,
-          editCategories,
-        )
-        if (relIds.typeId) fields.type = relIds.typeId
-        if (relIds.materialId) fields.material = relIds.materialId
-      } catch (relErr) {
-        console.warn('Erro ao derivar type/material das categorias (edição estoque):', relErr)
-      }
-
-      const filesToUpload = editNewPhotoFiles.map((item) => item.file)
-
-      await productService.updateProductWithPhotos(
-        editingProduct.id,
-        fields,
-        filesToUpload,
-        editExistingPhotos,
-      )
-
-      // Grava TODAS as categorias marcadas em product_category_links
-      // (a primeira marcada fica como principal)
-      try {
-        await productService.setProductCategoryLinks(editingProduct.id, editCategoriaIds)
-      } catch (linkErr) {
-        console.warn('Erro ao salvar vínculos de categorias (edição estoque):', linkErr)
-      }
-
-      toast.success('Produto e fotos atualizados com sucesso!')
-      setEditProductModalOpen(false)
-      setEditingProduct(null)
-      reloadData()
-    } catch (err: any) {
-      console.error('Erro ao atualizar produto:', err)
-      toast.error('Falha ao atualizar produto: ' + (err.message || ''))
-    } finally {
-      setIsSavingEdit(false)
-    }
   }
 
   // Exclusão com DUPLA confirmação (v0.0.336): dois cliques distintos, o segundo
@@ -1239,7 +885,8 @@ export default function StockInventory() {
                       )
                     })
                     if (exact) {
-                      handleOpenEdit(exact)
+                      setEditingProduct(exact)
+                      setEditProductModalOpen(true)
                     }
                   }
                 }}
@@ -2071,7 +1718,10 @@ export default function StockInventory() {
                           <Button
                             variant="ghost"
                             size="icon"
-                            onClick={() => handleOpenEdit(p)}
+                            onClick={() => {
+                              setEditingProduct(p)
+                              setEditProductModalOpen(true)
+                            }}
                             className="h-8 w-8 text-[#6B655E] hover:text-[#7A5C2E] hover:bg-[#F3EAD8]"
                             title="Editar dados da joia"
                           >
@@ -2246,8 +1896,20 @@ export default function StockInventory() {
         </DialogContent>
       </Dialog>
 
-      {/* Edit Product Modal */}
-      <Dialog open={editProductModalOpen} onOpenChange={setEditProductModalOpen}>
+      {/* Edit Product Modal (ProductForm compartilhado + extras do estoque) */}
+      <StockProductEditModal
+        product={editingProduct}
+        open={editProductModalOpen}
+        onOpenChange={setEditProductModalOpen}
+        onSuccess={() => {
+          setEditProductModalOpen(false)
+          reloadData()
+        }}
+      />
+
+      {/* Lightbox Modal Reutilizável */}
+
+      {/* Lightbox Modal Reutilizável */}
         <DialogContent className="max-w-2xl bg-white max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="font-serif text-xl text-[#2D2A26]">
