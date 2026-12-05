@@ -91,7 +91,8 @@ export function SaveDraftModal({
     try {
       const res = await onSave(clean)
       if (!res.ok) {
-        if (res.reason === 'limit') {
+        const reason = (res as { reason?: 'limit' | 'error' }).reason
+        if (reason === 'limit') {
           toast({
             title: `Limite de ${NAMED_DRAFT_LIMIT} rascunhos salvos atingido. Exclua um abaixo para salvar outro.`,
             variant: 'destructive',

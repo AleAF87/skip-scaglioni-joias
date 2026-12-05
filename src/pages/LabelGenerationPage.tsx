@@ -323,13 +323,6 @@ export default function LabelGenerationPage() {
   // (ownedByOther mantido por compatibilidade do tipo PrintQueueItem — no novo
   // modelo de listas salvas não existe mais "item de outro usuário na fila")
 
-  // Fila em espelho para captura síncrona do retrato (inclui itens de lote e
-  // pós-carregamento — a fonte é a fila de exibição real).
-  const queueRef = useRef<PrintQueueItem[]>([])
-  useEffect(() => {
-    queueRef.current = queue
-  }, [queue])
-
   /**
    * RETRATO da fila de exibição real, do topo para baixo — código+quantidade,
    * sem etiquetas em branco e sem '(sem código)'. É exatamente o que a tela
