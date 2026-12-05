@@ -32,6 +32,7 @@ import {
   buildProductFormValuesFromProduct,
   buildCreatePayloadFromValues,
   buildPriceHistoryInput,
+  ProductFormPreloaded,
 } from './productFormModel'
 import { ProductFormIdentificacaoSection } from './ProductFormIdentificacao'
 import { ProductFormValoresSection } from './ProductFormValores'
@@ -58,6 +59,18 @@ interface ProductFormProps {
   lockInitialStock?: boolean
   /** Avisa o host quando o salvamento começa/termina (desabilita botões). */
   onSavingChange?: (saving: boolean) => void
+  /** Modo edição: dados que não vivem no registro do produto (links, galeria, variações). */
+  preloaded?: ProductFormPreloaded | null
+  /**
+   * Modo edição: slot para a SKU E-commerce (campo + botão Regenerar), renderizado
+   * dentro da Seção 1 pelo modal host. Não afeta o modo create.
+   */
+  skuSlot?: React.ReactNode
+  /**
+   * Modo edição: SKU E-commerce a gravar ao salvar (preenchida/regenerada pelo host).
+   * Vazio/nulo = não altera a SKU existente do produto.
+   */
+  editSkuEcommerce?: string | null
 }
 
 /**
@@ -81,6 +94,9 @@ export const ProductForm = React.forwardRef<ProductFormHandle, ProductFormProps>
       showStockWherePanel = false,
       lockInitialStock = false,
       onSavingChange,
+      preloaded = null,
+      skuSlot,
+      editSkuEcommerce = null,
     },
     ref,
   ) {
@@ -148,7 +164,7 @@ export const ProductForm = React.forwardRef<ProductFormHandle, ProductFormProps>
           setKnownSuppliers(Array.from(suppliersSet).sort())
 
           if (mode === 'edit' && initialProduct) {
-            const next = buildProductFormValuesFromProduct(initialProduct)
+            const next = buildProductFormValuesFromProduct(initialProduct, preloaded)
             setValues(next)
           } else {
             // Criação: produto_id gerado + defaults (marca/fornecedor Scaglioni)
@@ -175,8 +191,8 @@ export const ProductForm = React.forwardRef<ProductFormHandle, ProductFormProps>
       return () => {
         cancelled = true
       }
-      // Recarrega quando o produto alvo de edição muda
-    }, [mode, initialProduct?.id])
+      // Recarrega quando o produto alvo de edição muda ou o preload chega
+    }, [mode, initialProduct?.id, preloaded])
 
     // Gera slug automaticamente a partir do nome
     useEffect(() => {
@@ -353,6 +369,38 @@ export const ProductForm = React.forwardRef<ProductFormHandle, ProductFormProps>
       // Preparar payload
       const payload: CreateProductPayload = buildCreatePayloadFromValues(values)
 
+      // MODO EDIÇÃO: atualiza o produto existente via updateFullProduct (nunca cria novo).
+      if (mode === 'edit' && initialProduct) {
+        setIsSaving(true)
+        onSavingChange?.(true)
+        try {
+          const skuHints = productCreationService.deriveSkuHints(values.categoriaIds, categories)
+          const skuEcommerce = editSkuEcommerce?.trim() || ''
+          if (skuEcommerce) {
+            ;(payload as CreateProductPayload & { sku_ecommerce?: string }).sku_ecommerce =
+              skuEcommerce
+          }
+          const updated = await productCreationService.updateFullProduct(
+            initialProduct.id,
+            payload,
+            skuHints,
+          )
+          toast.success('Produto atualizado com sucesso!', {
+            description: `Código: ${updated.code || '—'}`,
+          })
+          onSaved(updated)
+        } catch (err: any) {
+          console.error('Erro ao atualizar produto:', err)
+          toast.error(
+            'Erro ao atualizar produto: ' + (err.message || 'Verifique os dados digitados.'),
+          )
+        } finally {
+          setIsSaving(false)
+          onSavingChange?.(false)
+        }
+        return
+      }
+
       setIsSaving(true)
       onSavingChange?.(true)
       try {
@@ -401,6 +449,7 @@ export const ProductForm = React.forwardRef<ProductFormHandle, ProductFormProps>
     return (
       <form ref={formRef} onSubmit={handleSubmit} className="p-6 space-y-8">
         {/* SEÇÃO 1 (extraída): IDENTIFICAÇÃO */}
+        {mode === 'edit' && skuSlot && <div className="pt-1">{skuSlot}</div>}
         <ProductFormIdentificacaoSection
           values={values}
           setField={setField}
@@ -512,7 +561,8 @@ export const ProductForm = React.forwardRef<ProductFormHandle, ProductFormProps>
           </div>
         </div>
 
-        {/* SEÇÃO 4: ESTOQUE INICIAL */}
+        {/* SEÇÃO 4: ESTOQUE INICIAL — no editar é informativo (updateFullProduct
+            não altera estoque físico; gestão segue na página de Estoque) */}
         {!values.hasVariations && (
           <div className="space-y-4">
             <div className="flex items-center gap-2 border-b border-[#E5DFD5] pb-2">
@@ -525,22 +575,25 @@ export const ProductForm = React.forwardRef<ProductFormHandle, ProductFormProps>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
                 <label className="text-xs font-semibold text-[#2D2A26] block mb-1">
-                  Estoque (quantidade única) <span className="text-[#B3261E]">*</span>
+                  Estoque (quantidade única)
+                  {mode === 'create' && <span className="text-[#B3261E]"> *</span>}
                 </label>
                 <Input
                   type="number"
                   min="0"
                   step="1"
                   value={values.quantidadeInicial}
-                  disabled={lockInitialStock}
+                  disabled={lockInitialStock || mode === 'edit'}
                   onChange={(e) =>
                     handleNumericInput(e.target.value, 'quantidadeInicial', { integer: true })
                   }
                   className="h-10 text-sm font-mono font-bold"
-                  required
+                  required={mode === 'create'}
                 />
                 <span className="text-[10px] text-[#8C8275]">
-                  Número inteiro maior ou igual a zero
+                  {mode === 'edit'
+                    ? 'Somente leitura no editar — o estoque é gerenciado na página de Estoque'
+                    : 'Número inteiro maior ou igual a zero'}
                 </span>
               </div>
 

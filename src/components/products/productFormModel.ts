@@ -108,9 +108,12 @@ export function buildProductFormValuesFromProduct(
     slug: product.slug || '',
     hasVariations: (preloaded?.variations.length ?? 0) > 0,
     variations: preloaded?.variations ?? [],
-    categoriaIds: preloaded?.categoriaIds ?? [],
-    galleryImages: preloaded?.galleryImages ?? [],
   }
+  if (preloaded) {
+    values.categoriaIds = preloaded.categoriaIds
+    values.galleryImages = preloaded.galleryImages
+  }
+  return values
 }
 
 /** Constrói o payload de criação a partir dos valores do formulário. */

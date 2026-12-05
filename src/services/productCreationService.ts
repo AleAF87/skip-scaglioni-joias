@@ -636,6 +636,15 @@ export const productCreationService = {
     formData.append('qtde_loja_virtual', payload.publicar_no_ecommerce ? '1' : '0')
     if (payload.slug?.trim()) formData.append('slug', payload.slug.trim())
 
+    // SKU E-commerce regenerada/editada no modal (modo edição): grava o valor
+    // vindo do formulário. Vazio/nulo = mantém a SKU existente do produto.
+    const skuEcommerce = (
+      payload as CreateProductPayload & { sku_ecommerce?: string }
+    ).sku_ecommerce?.trim()
+    if (skuEcommerce) {
+      formData.append('sku_ecommerce', skuEcommerce)
+    }
+
     // Relações type/material derivadas das categorias marcadas
     try {
       const relIds = await this.resolveTypeMaterialIds(payload.categoria_ids, this.categoriesCache)

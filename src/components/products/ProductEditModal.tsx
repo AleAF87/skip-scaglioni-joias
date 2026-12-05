@@ -1,15 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react'
-import { Product } from '@/types'
+import { useEffect, useRef, useState } from 'react'
 import { Product, Brand, ProductCategory } from '@/types'
-import { productCreationService } from '@/services/productCreationService'
+import { productCreationService, GalleryImageItem } from '@/services/productCreationService'
 import { productService } from '@/services/productService'
+import pb from '@/lib/pocketbase/client'
+import { getFileUrl } from '@/lib/formatters'
 import { ProductForm, ProductFormHandle } from '@/components/products/ProductForm'
 import {
   buildProductFormValuesFromProduct,
   ProductFormPreloaded,
 } from '@/components/products/productFormModel'
-import { GalleryImageItem } from '@/services/productCreationService'
-import { ProductVariationInput } from '@/services/productCreationService'
 import { toast } from 'sonner'
 import {
   Dialog,
@@ -17,7 +16,6 @@ import {
   DialogHeader,
   DialogTitle,
   DialogDescription,
-  DialogFooter,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -31,12 +29,12 @@ interface ProductEditModalProps {
 }
 
 /**
- * ProductEditModal — casco de edição que renderiza o ProductForm compartilhado
- * (mesmas 7 seções do criar: Identificação, Valores, Imagens e Medidas com
- * galeria + câmera, Estoque, E-commerce, Variações + rodapé com Salvar).
- *
- * Extras exclusivos do editar (mantidos aqui):
- *  - SKU E-commerce com botão "Regenerar" (v0.0.255);
+ * ProductEditModal — edição sobre o ProductForm compartilhado (mesmas 7 seções
+ * do criar). Carrega os dados que não vivem no registro do produto (links de
+ * categorias, galeria product_images, variações product_variations) e injeta
+ * via `preloaded`. O salvamento é feito pelo próprio ProductForm em modo edit
+ * (updateFullProduct — atualiza, nunca cria novo); aqui fica:
+ *  - SKU E-commerce com botão "Regenerar" (gravada pelo updateFullProduct);
  *  - histórico de preços quando preço de venda/promo/custo mudar;
  *  - estoque NÃO é alterado aqui (gestão segue na página de Estoque).
  */
@@ -48,34 +46,80 @@ export function ProductEditModal({
 }: ProductEditModalProps) {
   const formRef = useRef<ProductFormHandle>(null)
   const [isSaving, setIsSaving] = useState(false)
-  const [brands, setBrands] = useState<Brand[]>([])
-  const [categories, setCategories] = useState<ProductCategory[]>([])
   const [preloaded, setPreloaded] = useState<ProductFormPreloaded | null>(null)
   const [isLoadingMeta, setIsLoadingMeta] = useState(true)
 
   // SKU e-commerce com botão regenerar (v0.0.255) — exclusivo do editar
   const [skuValue, setSkuValue] = useState('')
   const [skuDirty, setSkuDirty] = useState(false)
-  const [isRegeneratingSku, setIsRegeneratingSke] = useState(false)
+  const [isRegeneratingSku, setIsRegeneratingSku] = useState(false)
 
   useEffect(() => {
     if (!open || !product) return
     let cancelled = false
     const load = async () => {
       setIsLoadingMeta(true)
+      setPreloaded(null)
       try {
-        const [brandList, catList, links] = await Promise.all([
-          productCreationService.getBrands(),
-          productCreationService.getCategories(),
-          productService.getProductCategoryLinks(product.id).catch(() => []),
+        const [links, images, variations] = await Promise.all([
+          pb
+            .collection('product_category_links')
+            .getFullList({ filter: `product = "${product.id}"` })
+            .catch(() => []),
+          pb
+            .collection('product_images')
+            .getFullList({ filter: `product = "${product.id}"`, sort: 'sort_order' })
+            .catch(() => []),
+          pb
+            .collection('product_variations')
+            .getFullList({ filter: `product = "${product.id}"` })
+            .catch(() => []),
         ])
         if (cancelled) return
-        setBrands(brandList)
-        setCategories(catList)
+
+        // Galeria existente: capa do produto (photos/image_url) + fotos de product_images
+        const existingGallery: GalleryImageItem[] = []
+        const mainPhotoUrl = getFileUrl('products', product.id, product.photos?.[0])
+        if (mainPhotoUrl) {
+          existingGallery.push({
+            id: 'main-photo',
+            previewUrl: mainPhotoUrl,
+            isPrincipal: true,
+          })
+        } else if (product.image_url) {
+          existingGallery.push({
+            id: 'main-photo-url',
+            previewUrl: product.image_url,
+            isPrincipal: true,
+          })
+        }
+        for (const img of images) {
+          const url = getFileUrl('product_images', img.id, img.file) || (img as any).image_url || ''
+          if (!url) continue
+          existingGallery.push({
+            id: `pi-${img.id}`,
+            previewUrl: url,
+            isPrincipal: img.is_principal === true,
+          })
+        }
+        // Garante ao menos uma principal quando a galeria tem fotos
+        if (existingGallery.length > 0 && !existingGallery.some((i) => i.isPrincipal)) {
+          existingGallery[0].isPrincipal = true
+        }
+
+        const variationInputs = variations.map((v: any) => ({
+          attributeName: Object.keys(v.attributes || {})[0] || 'variação',
+          attributeValue: String(Object.values(v.attributes || {})[0] ?? ''),
+          sku: v.sku || '',
+          price: typeof v.price === 'number' ? v.price : 0,
+          initialQuantity: typeof v.quantity === 'number' ? v.quantity : 0,
+          imageUrl: v.image_url || '',
+        }))
+
         setPreloaded({
-          categoriaIds: links.map((l) => l.category),
-          galleryImages: [] as GalleryImageItem[],
-          variations: [] as ProductVariationInput[],
+          categoriaIds: links.map((l: any) => l.category),
+          galleryImages: existingGallery,
+          variations: variationInputs,
         })
       } catch (err) {
         console.warn('Erro ao carregar metadados na edição:', err)
@@ -101,9 +145,12 @@ export function ProductEditModal({
    * do nome + numerador, com anti-duplicidade). Apenas PREENCHE o campo —
    * gravação acontece ao salvar o modal.
    */
-  const handleRegenerateSku = async (categoriaIds: string[], nomeProduto: string) => {
+  const handleRegenerateSku = async () => {
     if (!product || isRegeneratingSku) return
-    const hints = productCreationService.deriveSkuHints(categoriaIds, categories)
+    const hints = productCreationService.deriveSkuHints(
+      buildProductFormValuesFromProduct(product, preloaded).categoriaIds,
+      productCreationService.categoriesCache,
+    )
     if (!hints.tipo || !hints.metal) {
       toast.error('Selecione ao menos um Tipo e um Metal para gerar a SKU.')
       return
@@ -116,7 +163,7 @@ export function ProductEditModal({
           method: 'POST',
           body: JSON.stringify({
             productId: product.id,
-            nome: nomeProduto.trim() || product.description || '',
+            nome: product.nome_produto || product.description || '',
             tipo: hints.tipo,
             metal: hints.metal,
           }),
@@ -215,64 +262,57 @@ export function ProductEditModal({
             <span className="text-sm font-medium">Preparando formulário...</span>
           </div>
         ) : (
-          <>
-            {/* SKU E-commerce (exclusivo do editar, v0.0.255) */}
-            <div className="px-6">
-              <label
-                htmlFor="sku-ecommerce-edit"
-                className="text-xs font-semibold text-[#2D2A26] block mb-1"
-              >
-                SKU (E-commerce)
-              </label>
-              <div className="flex gap-2">
-                <Input
-                  id="sku-ecommerce-edit"
-                  value={skuValue}
-                  onChange={(e) => {
-                    setSkuValue(e.target.value)
-                    setSkuDirty(true)
-                  }}
-                  placeholder="Gerada pela regra: tipo + metal + iniciais do nome"
-                  className="h-10 text-xs font-mono font-semibold flex-1"
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={isRegeneratingSku || isSavingNow()}
-                  onClick={handleRegenerateSku}
-                  title="Regenerar SKU pela regra (tipo + metal + iniciais do nome + numerador)"
-                  className="h-10 px-3 border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8] font-semibold text-xs flex items-center gap-1.5"
+          <ProductForm
+            ref={formRef}
+            mode="edit"
+            initialProduct={product}
+            preloaded={preloaded}
+            onSaved={handleSaved}
+            onCancel={() => onOpenChange(false)}
+            onSavingChange={setIsSaving}
+            editSkuEcommerce={skuDirty ? skuValue : null}
+            skuSlot={
+              <div className="px-6 space-y-1">
+                <label
+                  htmlFor="sku-ecommerce-edit"
+                  className="text-xs font-semibold text-[#2D2A26] block"
                 >
-                  {isRegeneratingSku ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <RefreshCw className="h-4 w-4" />
-                  )}
-                  Regenerar
-                </Button>
-              </div>
-              <span className="text-[10px] text-[#8C8275]">
-                Regenera pela regra (2 letras do tipo + 2 do metal + iniciais do nome + numerador),
-                evitando duplicidade. Gravado ao salvar.
-              </span>
-            </div>
-
-            {/* Formulário compartilhado: mesmas 7 seções do criar */}
-            <ProductForm
-              ref={formRef}
-              mode="edit"
-              initialProduct={product}
-              preloaded={preloaded}
-              onSaved={handleSaved}
-              onCancel={() => onOpenChange(false)}
-              onSavingChange={setIsSaving}
-              skuSlot={
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {/* placeholder p/ compatibilidade */}
+                  SKU (E-commerce)
+                </label>
+                <div className="flex gap-2">
+                  <Input
+                    id="sku-ecommerce-edit"
+                    value={skuValue}
+                    onChange={(e) => {
+                      setSkuValue(e.target.value)
+                      setSkuDirty(true)
+                    }}
+                    placeholder="Gerada pela regra: tipo + metal + iniciais do nome"
+                    className="h-10 text-xs font-mono font-semibold flex-1"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isRegeneratingSku || isSavingNow()}
+                    onClick={handleRegenerateSku}
+                    title="Regenerar SKU pela regra (tipo + metal + iniciais do nome + numerador)"
+                    className="h-10 px-3 border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8] font-semibold text-xs flex items-center gap-1.5"
+                  >
+                    {isRegeneratingSku ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-4 w-4" />
+                    )}
+                    Regenerar
+                  </Button>
                 </div>
-              }
-            />
-          </>
+                <span className="text-[10px] text-[#8C8275] block">
+                  Regenera pela regra (2 letras do tipo + 2 do metal + iniciais do nome +
+                  numerador), evitando duplicidade. Gravado ao salvar.
+                </span>
+              </div>
+            }
+          />
         )}
       </DialogContent>
     </Dialog>
