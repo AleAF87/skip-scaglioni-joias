@@ -1,4 +1,5 @@
 import { Product } from '@/types'
+import { resolveStockTypeMaterialNames } from '@/lib/stockCategoryNames'
 
 /**
  * Retorno sonoro das leituras na montagem da maleta.
@@ -91,9 +92,10 @@ function playBeep(kind: 'ok' | 'error'): number {
     playTone(ctx, 2200, t, 0.12)
     return 130
   }
-  playTone(ctx, 330, t, 0.2)
-  playTone(ctx, 330, t + 0.26, 0.2)
-  return 480
+  // Erro chamativo: três pulsos alternados em tom alto e grave
+  const seq = [880, 440, 880, 440, 880]
+  seq.forEach((f, i) => playTone(ctx, f, t + i * 0.18, 0.16))
+  return 900
 }
 
 function wait(ms: number): Promise<void> {
@@ -116,9 +118,12 @@ export function speakText(text: string): Promise<void> {
     const utt = new SpeechSynthesisUtterance(text)
     utt.lang = 'pt-BR'
     try {
-      const voice = synth
-        .getVoices()
-        .find((v) => v.lang.toLowerCase().replace('_', '-').startsWith('pt-br'))
+      const voices = synth.getVoices()
+      const ptBr = voices.filter((v) => v.lang.toLowerCase().replace('_', '-').startsWith('pt-br'))
+      // Preferência: vozes femininas conhecidas pt-BR; depois qualquer pt-BR
+      const preferred = ['luciana', 'francisca', 'google português', 'google portugues']
+      const voice =
+        ptBr.find((v) => preferred.some((p) => v.name.toLowerCase().includes(p))) || ptBr[0]
       if (voice) utt.voice = voice
     } catch {
       /* sem lista de vozes — usa a padrão */
@@ -142,9 +147,32 @@ export function speakText(text: string): Promise<void> {
 /** "Categoria, Nome do produto" (ex.: "Anel, Solitário Ouro 18k"); sem categoria, só o nome. */
 export function getSpokenCategoryAndName(p: Product): string {
   const name = (p.nome_produto || p.description || '').trim()
-  const links = p.expand?.['product_category_links(product)'] || []
-  const categoryName = links.find((l) => l.expand?.category?.name)?.expand?.category?.name?.trim()
+  // Mesma resolução da página /estoque (Tipo; cai no Material se não houver Tipo)
+  const { tipo, material } = resolveStockTypeMaterialNames(p)
+  const categoryName = (tipo || material).trim()
   return categoryName ? `${categoryName}, ${name}` : name
+}
+
+const DIGIT_WORDS = [
+  'zero',
+  'um',
+  'dois',
+  'três',
+  'quatro',
+  'cinco',
+  'seis',
+  'sete',
+  'oito',
+  'nove',
+]
+
+/** Código falado dígito a dígito, sem zeros à esquerda (ex.: "1196" → "um, um, nove, seis"). */
+export function speakableCode(code: string): string {
+  const digits = (code || '').replace(/\D/g, '').replace(/^0+(?=\d)/, '')
+  return digits
+    .split('')
+    .map((d) => DIGIT_WORDS[Number(d)])
+    .join(', ')
 }
 
 /** Texto que a voz deve falar para o modo e resultado escolhidos (null = não fala). */
@@ -154,7 +182,7 @@ export function getScanSpeechText(
   code: string,
   product?: Product | null,
 ): string | null {
-  if (mode === 'voice-code') return code || null
+  if (mode === 'voice-code') return speakableCode(code) || null
   if (mode === 'voice-name') {
     if (outcome === 'notFound') return VOICE_NOT_FOUND
     if (outcome === 'ok' && product) return getSpokenCategoryAndName(product) || null
