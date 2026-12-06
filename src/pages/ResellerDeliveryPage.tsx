@@ -45,6 +45,10 @@ import { ScanAudioSelector } from '@/components/resellers/ScanAudioSelector'
 import { useScanAudio } from '@/hooks/useScanAudio'
 import { useBarcodeUsbScanner } from '@/hooks/useBarcodeUsbScanner'
 import { playScanFeedback } from '@/lib/scanAudioFeedback'
+import {
+  fetchStockTypeMaterialNames,
+  resolveStockTypeMaterialNames,
+} from '@/lib/stockCategoryNames'
 import pb from '@/lib/pocketbase/client'
 
 /**
@@ -86,6 +90,19 @@ function blockDividerLabel(blockIndex: number, pieces: number): string {
 /** Soma das peças dos blocos já fechados. */
 function countClosedBlockPieces(state: DeliveryBlocksState): number {
   return state.closedBlocks.reduce((acc, n) => acc + n, 0)
+}
+
+/**
+ * Rótulo de categoria (Tipo • Material) igual ao exibido no /estoque:
+ * resolveStockTypeMaterialNames (links de categoria, grupo "metal" = Material)
+ * com os nomes buscados no cliente quando o produto veio sem expand.
+ */
+function categoryDisplayLabel(
+  p: Product,
+  names: Record<string, { tipo: string; material: string }>,
+): string {
+  const { tipo, material } = names[p.id] || resolveStockTypeMaterialNames(p)
+  return [tipo, material].filter(Boolean).join(' • ')
 }
 
 export default function ResellerDeliveryPage() {
@@ -131,6 +148,17 @@ export default function ResellerDeliveryPage() {
   // Guardamos os REGISTROS brutos e derivamos o estado exibido deles (v0.0.338).
   const [blockRecords, setBlockRecords] = useState<BlockRecord[]>([])
   const [isCreatingBlock, setIsCreatingBlock] = useState(false)
+
+  // v0.0.359 — Produto repetido (clique): destaque central com fundo desfocado 3s
+  const [repeatNotice, setRepeatNotice] = useState<Product | null>(null)
+  const repeatNoticeRef = useRef<HTMLDivElement | null>(null)
+  // Nomes de Tipo/Material buscados no cliente para produtos sem expand de categorias
+  const [categoryNames, setCategoryNames] = useState<
+    Record<string, { tipo: string; material: string }>
+  >({})
+  const categoryNamesRef = useRef(categoryNames)
+  categoryNamesRef.current = categoryNames
+  const fetchingCategories = useRef<Set<string>>(new Set())
 
   // IDs das peças reais da maleta (uma entrada por unidade) + estado derivado
   // dos registros de bloco (fonte única: blockRecords).
@@ -185,6 +213,57 @@ export default function ResellerDeliveryPage() {
       console.error('Erro ao carregar produtos:', err)
     }
   }, [])
+
+  // v0.0.359 — Categoria igual ao /estoque: produtos que chegam SEM expand de
+  // categorias (ex.: resolve-barcode) têm os nomes de Tipo/Material buscados no
+  // cliente (links product_category_links, grupo "metal" = Material, fallback legado).
+  const ensureCategoryNames = useCallback(async (products: Product[]) => {
+    const toFetch: Product[] = []
+    for (const p of products) {
+      if (!p?.id) continue
+      if (categoryNamesRef.current[p.id]) continue
+      if (fetchingCategories.current.has(p.id)) continue
+      const links = (p as unknown as { expand?: Record<string, unknown> }).expand?.[
+        'product_category_links(product)'
+      ]
+      if (links || p.expand?.type || p.expand?.material) continue
+      toFetch.push(p)
+    }
+    if (toFetch.length === 0) return
+    for (const p of toFetch) fetchingCategories.current.add(p.id)
+    await Promise.all(
+      toFetch.map(async (p) => {
+        try {
+          const names = await fetchStockTypeMaterialNames(p.id)
+          setCategoryNames((prev) => (prev[p.id] ? prev : { ...prev, [p.id]: names }))
+        } catch {
+          /* silencioso: as listas seguem sem a linha de categoria */
+        } finally {
+          fetchingCategories.current.delete(p.id)
+        }
+      }),
+    )
+  }, [])
+
+  // Peças do rascunho sem expand: busca as categorias ao entrar na página
+  useEffect(() => {
+    void ensureCategoryNames(draftItems.map((it) => it.product))
+  }, [draftItems, ensureCategoryNames])
+
+  // Destaque "repetido": some sozinho após 3s; Esc ou clique fora fecham antes
+  useEffect(() => {
+    if (!repeatNotice) return
+    repeatNoticeRef.current?.focus()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setRepeatNotice(null)
+    }
+    window.addEventListener('keydown', onKey)
+    const timer = window.setTimeout(() => setRepeatNotice(null), 3000)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.clearTimeout(timer)
+    }
+  }, [repeatNotice])
 
   // v0.0.340 — Fix 2: carrega o rascunho já ORDENADO de forma coerente com as
   // piece_ids dos blocos: a peça direcionada (foco) a um bloco antigo fica
@@ -331,11 +410,19 @@ export default function ResellerDeliveryPage() {
   // ---------------------------------------------------------------------
   // Inclusão de produto na maleta (persiste no PocketBase na hora)
   // ---------------------------------------------------------------------
+  // Retorna 'added' (nova peça), 'incremented' (repetida, +1) ou 'failed'.
+  // viaScan: leitura (USB/câmera/digitação) — o destaque visual de "repetido"
+  // (fundo desfocado 3s) fica só para o clique no botão Adicionar.
   const addProductToBasket = useCallback(
-    async (prod: Product, targetBlock: number | null): Promise<boolean> => {
-      if (!resellerId) return false
+    async (
+      prod: Product,
+      targetBlock: number | null,
+      viaScan = false,
+    ): Promise<'added' | 'incremented' | 'failed'> => {
+      if (!resellerId) return 'failed'
       const existing = draftItems.find((it) => isSameBasketProduct(it.product, prod))
       const stockQty = prod.quantity ?? 0
+      const outcome: 'added' | 'incremented' = existing ? 'incremented' : 'added'
       try {
         if (existing) {
           const newQty = existing.quantity + 1
@@ -343,19 +430,23 @@ export default function ResellerDeliveryPage() {
             setScanAlert(
               `Estoque geral possui apenas ${stockQty} unidade(s) de "${prod.code}". Não é possível adicionar mais.`,
             )
-            return false
+            return 'failed'
           }
           setDraftItems((prev) =>
             prev.map((it) => (it.id === existing.id ? { ...it, quantity: newQty } : it)),
           )
           await deliveryDraftService.updateQuantity(existing.id, newQty)
-          toast.success(`+1 — ${prod.code} (${newQty} na maleta)`)
+          if (!viaScan) {
+            // Clique em peça JÁ incluída: mensagem em destaque no meio da tela,
+            // com fundo desfocado, por 3 segundos (substitui o toast antigo).
+            setRepeatNotice(prod)
+          }
         } else {
           if (stockQty <= 0) {
             setScanAlert(
               `Peça "${prod.code} — ${prod.description || prod.nome_produto}" sem saldo disponível no estoque geral (0 unidades).`,
             )
-            return false
+            return 'failed'
           }
           const item = await deliveryDraftService.add(resellerId, prod, 1, prod.selling_price || 0)
           // Fix 2 (v0.0.340): peça direcionada a um bloco (foco) entra DENTRO da
@@ -393,15 +484,16 @@ export default function ResellerDeliveryPage() {
             toast.error('A peça entrou na maleta, mas falhou ao entrar no bloco. Tente reler.')
           }
         }
+        void ensureCategoryNames([prod])
         setScanAlert(null)
-        return true
+        return outcome
       } catch (err) {
         console.error('Erro ao persistir item da maleta:', err)
         toast.error('Falha ao salvar o item no PocketBase. Tente novamente.')
-        return false
+        return 'failed'
       }
     },
-    [draftItems, resellerId, blockRecords, orderDraftsByBlocks],
+    [draftItems, resellerId, blockRecords, orderDraftsByBlocks, ensureCategoryNames],
   )
 
   // ---------------------------------------------------------------------
@@ -535,14 +627,33 @@ export default function ResellerDeliveryPage() {
           soundPlayed = true
           return false
         }
-        const added = await addProductToBasket(found, targetBlockRef.current)
+        const result = await addProductToBasket(found, targetBlockRef.current, true)
+        const added = result !== 'failed'
         setTargetBlockIndex(null)
         if (!soundPlayed) {
+          // Categoria igual ao /estoque na voz (não a primeira categoria do link,
+          // que pode ser o metal): busca no cliente quando o produto vem sem expand.
+          let category: { tipo: string; material: string } | null = null
+          if (audioModeRef.current === 'voice-name') {
+            const local = categoryNamesRef.current[found.id] || resolveStockTypeMaterialNames(found)
+            const hasLinks = (found as unknown as { expand?: Record<string, unknown> }).expand?.[
+              'product_category_links(product)'
+            ]
+            if (!local.tipo && !local.material && !hasLinks) {
+              category = await fetchStockTypeMaterialNames(found.id)
+              setCategoryNames((prev) => ({ ...prev, [found.id]: category! }))
+            } else {
+              category = local
+            }
+          }
+          // Peça repetida (qualquer modo de leitura com voz): "repetido" no FINAL
           void playScanFeedback(
             audioModeRef.current,
             added ? 'ok' : 'failed',
             code,
             added ? found : undefined,
+            category,
+            result === 'incremented' ? 'repetido' : null,
           )
         }
         return added
