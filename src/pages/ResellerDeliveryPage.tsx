@@ -1408,6 +1408,37 @@ export default function ResellerDeliveryPage() {
         </div>
       </div>
 
+      {/* Destaque "repetido" (clique em peça já incluída): overlay central com
+          fundo desfocado por 3 segundos (Esc ou clique fora fecham antes). */}
+      {repeatNotice && (
+        <div
+          ref={repeatNoticeRef}
+          tabIndex={-1}
+          role="alert"
+          aria-live="assertive"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-md motion-reduce:backdrop-blur-none outline-none"
+          onClick={() => setRepeatNotice(null)}
+        >
+          <div
+            className="rounded-2xl border-2 border-amber-400 bg-white/95 shadow-2xl px-6 py-5 max-w-sm mx-4 text-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-center gap-2 mb-1.5">
+              <AlertTriangle className="h-5 w-5 text-amber-600" />
+              <span className="font-serif text-base font-bold text-[#2D2A26]">
+                Peça já está na maleta
+              </span>
+            </div>
+            <p className="text-sm text-[#6B655E]">
+              <span className="font-mono font-bold text-[#7A5C2E]">{repeatNotice.code}</span>
+              {' — '}
+              {repeatNotice.description || repeatNotice.nome_produto || 'Peça'} já foi adicionada à
+              lista. A quantidade foi aumentada em 1.
+            </p>
+          </div>
+        </div>
+      )}
+
       <ImageLightbox
         open={lightboxOpen}
         onClose={() => setLightboxOpen(false)}
