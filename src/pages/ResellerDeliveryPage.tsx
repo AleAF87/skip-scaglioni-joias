@@ -1,5 +1,4 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useLayoutEffect } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
@@ -93,16 +92,38 @@ function countClosedBlockPieces(state: DeliveryBlocksState): number {
 }
 
 /**
- * Rótulo de categoria (Tipo • Material) igual ao exibido no /estoque:
- * resolveStockTypeMaterialNames (links de categoria, grupo "metal" = Material)
- * com os nomes buscados no cliente quando o produto veio sem expand.
+ * Linha de categoria (Tipo / Material) IGUAL à página /estoque:
+ * resolveStockTypeMaterialNames (links de categoria, grupo "metal" = Material,
+ * fallback legado type/material) + nomes buscados no cliente quando o produto
+ * veio sem expand (ex.: resolve-barcode). Nada é exibido quando o produto não
+ * tem categoria nenhuma.
  */
-function categoryDisplayLabel(
-  p: Product,
-  names: Record<string, { tipo: string; material: string }>,
-): string {
-  const { tipo, material } = names[p.id] || resolveStockTypeMaterialNames(p)
-  return [tipo, material].filter(Boolean).join(' • ')
+function CategoryLine({
+  product,
+  names,
+  className = 'text-[11px] text-[#6B655E] mt-0.5',
+}: {
+  product: Product
+  names: Record<string, { tipo: string; material: string }>
+  className?: string
+}) {
+  const { tipo, material } = names[product.id] || resolveStockTypeMaterialNames(product)
+  if (!tipo && !material) return null
+  return (
+    <p className={className}>
+      {tipo ? (
+        <span>
+          Tipo: <strong className="font-semibold text-[#2D2A26]">{tipo}</strong>
+        </span>
+      ) : null}
+      {tipo && material ? <span> • </span> : null}
+      {material ? (
+        <span>
+          Material: <strong className="font-semibold text-[#2D2A26]">{material}</strong>
+        </span>
+      ) : null}
+    </p>
+  )
 }
 
 export default function ResellerDeliveryPage() {
@@ -245,10 +266,14 @@ export default function ResellerDeliveryPage() {
     )
   }, [])
 
-  // Peças do rascunho sem expand: busca as categorias ao entrar na página
+  // Peças do rascunho e da lista de pesquisa sem expand: busca as categorias
   useEffect(() => {
     void ensureCategoryNames(draftItems.map((it) => it.product))
   }, [draftItems, ensureCategoryNames])
+
+  useEffect(() => {
+    void ensureCategoryNames(availableProducts)
+  }, [availableProducts, ensureCategoryNames])
 
   // Destaque "repetido": some sozinho após 3s; Esc ou clique fora fecham antes
   useEffect(() => {
@@ -1115,6 +1140,10 @@ export default function ResellerDeliveryPage() {
                           Disponível: <strong>{prod.quantity}</strong> un •{' '}
                           {formatCurrency(prod.selling_price)}
                         </p>
+                        <CategoryLine product={prod} names={categoryNames} />
+                        {/* Categoria (Tipo/Material) igual ao /estoque; busca no
+                            cliente quando o produto chega sem expand de links */}
+                        <EnsureNamesOnRender product={prod} />
                       </div>
                     </div>
                     <Button
@@ -1332,6 +1361,7 @@ export default function ResellerDeliveryPage() {
                                 <span>•</span>
                                 <span>{formatCurrency(it.selling_price)}/un</span>
                               </p>
+                              <CategoryLine product={it.product} names={categoryNames} />
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <input
