@@ -192,8 +192,28 @@ export default function ResellerDeliveryPage() {
     [blockRecords, draftItemIds],
   )
 
-  // Retorno sonoro da leitura (por usuário, salvo no localStorage)
-  const { audioMode, audioModeRef, changeAudioMode: handleAudioModeChange } = useScanAudio(user?.id)
+  // Retorno sonoro da leitura (por usuário, salvo no localStorage) — aquece a
+  // lista de vozes na montagem (voz feminina pt-BR já na 1ª leitura da sessão).
+  const {
+    audioFlags,
+    audioFlagsRef,
+    changeAudioFlags: handleAudioFlagsChange,
+  } = useScanAudio(user?.id)
+  const fetchCategoryForProduct = useCallback(async (product: Product) => {
+    const local = categoryNamesRef.current[product.id] || resolveStockTypeMaterialNames(product)
+    if (local.tipo || local.material) return local
+    const hasLinks = (product as unknown as { expand?: Record<string, unknown> }).expand?.[
+      'product_category_links(product)'
+    ]
+    if (hasLinks) return local
+    try {
+      const category = await fetchStockTypeMaterialNames(product.id)
+      setCategoryNames((prev) => ({ ...prev, [product.id]: category! }))
+      return category
+    } catch {
+      return local
+    }
+  }, [])
   // Bloco alvo da leitura: índice do bloco fechado clicado (ou null = fluxo normal)
   const [targetBlockIndex, setTargetBlockIndex] = useState<number | null>(null)
   const targetBlockRef = useRef<number | null>(null)
@@ -601,7 +621,7 @@ export default function ResellerDeliveryPage() {
                   .map((v) => v.variacao)
                   .join(', ')}). Leia o código completo da variação.`,
             )
-            void playScanFeedback(audioModeRef.current, 'notFound', code)
+            void playScanFeedback(audioFlagsRef.current, 'notFound', code)
             soundPlayed = true
             return false
           }
@@ -613,7 +633,7 @@ export default function ResellerDeliveryPage() {
           setScanAlert(
             `Erro ao consultar o código "${code}" no servidor. A peça NÃO foi adicionada — tente novamente.`,
           )
-          void playScanFeedback(audioModeRef.current, 'failed', code)
+          void playScanFeedback(audioFlagsRef.current, 'failed', code)
           soundPlayed = true
           return false
         }
@@ -629,14 +649,14 @@ export default function ResellerDeliveryPage() {
             setScanAlert(
               `Erro ao consultar o código "${code}" no servidor. A peça NÃO foi adicionada — tente novamente.`,
             )
-            void playScanFeedback(audioModeRef.current, 'failed', code)
+            void playScanFeedback(audioFlagsRef.current, 'failed', code)
             soundPlayed = true
             return false
           }
         }
         if (!found) {
           setScanAlert(`Código "${code}" não encontrado no cadastro de produtos.`)
-          void playScanFeedback(audioModeRef.current, 'notFound', code)
+          void playScanFeedback(audioFlagsRef.current, 'notFound', code)
           soundPlayed = true
           return false
         }
@@ -648,7 +668,7 @@ export default function ResellerDeliveryPage() {
           setScanAlert(
             `O código "${found.code}" possui variações. Leia o código completo da variação (ex.: "${found.code} Aro 16").`,
           )
-          void playScanFeedback(audioModeRef.current, 'failed', code)
+          void playScanFeedback(audioFlagsRef.current, 'failed', code)
           soundPlayed = true
           return false
         }
@@ -658,22 +678,16 @@ export default function ResellerDeliveryPage() {
         if (!soundPlayed) {
           // Categoria igual ao /estoque na voz (não a primeira categoria do link,
           // que pode ser o metal): busca no cliente quando o produto vem sem expand.
+          // Buscada quando o switch "Categoria e nome" OU "Valor" está ligado (a
+          // fala de valor usa found apenas; a categoria só entra na voz de nome).
           let category: { tipo: string; material: string } | null = null
-          if (audioModeRef.current === 'voice-name') {
-            const local = categoryNamesRef.current[found.id] || resolveStockTypeMaterialNames(found)
-            const hasLinks = (found as unknown as { expand?: Record<string, unknown> }).expand?.[
-              'product_category_links(product)'
-            ]
-            if (!local.tipo && !local.material && !hasLinks) {
-              category = await fetchStockTypeMaterialNames(found.id)
-              setCategoryNames((prev) => ({ ...prev, [found.id]: category! }))
-            } else {
-              category = local
-            }
+          if (audioFlagsRef.current.name || audioFlagsRef.current.value) {
+            category = await fetchCategoryForProduct(found)
           }
-          // Peça repetida (qualquer modo de leitura com voz): "repetido" no FINAL
+          // Trechos de voz em ordem: código (rate 2.0) → categoria/nome → valor
+          // (sem a palavra "reais"). Peça repetida: "repetido" no FINAL da fala.
           void playScanFeedback(
-            audioModeRef.current,
+            audioFlagsRef.current,
             added ? 'ok' : 'failed',
             code,
             added ? found : undefined,
@@ -689,7 +703,7 @@ export default function ResellerDeliveryPage() {
         setScanAlert(
           `Erro ao processar a leitura do código "${code}". A peça NÃO foi adicionada — tente novamente.`,
         )
-        void playScanFeedback(audioModeRef.current, 'notFound', code)
+        void playScanFeedback(audioFlagsRef.current, 'notFound', code)
         return false
       } finally {
         setIsProcessingScan(false)
@@ -1055,7 +1069,7 @@ export default function ResellerDeliveryPage() {
       </div>
 
       {/* Retorno sonoro da leitura (bipe e voz) */}
-      <ScanAudioSelector value={audioMode} onChange={handleAudioModeChange} />
+      <ScanAudioSelector value={audioFlags} onChange={handleAudioFlagsChange} />
 
       {/* Leitor de código de barras — lê sem precisar de foco no campo */}
       <Card className="border-[#C6A664]/60 bg-[#FDFBF7]">

@@ -1,50 +1,145 @@
 import { Product } from '@/types'
 import { resolveStockTypeMaterialNames } from '@/lib/stockCategoryNames'
+import { valorPorExtenso } from '@/lib/numberToWords'
 
 /**
  * Retorno sonoro das leituras na montagem da maleta.
  * - Bipes gerados com Web Audio API (oscilador), sem arquivos externos.
  * - Voz com SpeechSynthesis em pt-BR; sem voz pt-BR cai para a voz padrão.
  * - A voz só fala depois do bipe terminar.
+ * - Opções COMBINÁVEIS (switches): bipe, código, categoria/nome e valor.
+ * - A lista de vozes é aquecida desde a montagem da página (voiceschanged +
+ *   polling): na primeira fala da sessão a voz feminina pt-BR já está cacheada
+ *   (sem isso, getVoices() volta vazio e o aparelho usa a voz padrão, masculina).
  */
 
-export type ScanAudioMode = 'mute' | 'beep' | 'voice-code' | 'voice-name'
+/** Opções combináveis do retorno sonoro (todos podem ligar ao mesmo tempo). */
+export interface ScanAudioFlags {
+  beep: boolean
+  code: boolean
+  name: boolean
+  value: boolean
+}
 
-export const SCAN_AUDIO_MODES: { value: ScanAudioMode; label: string }[] = [
-  { value: 'mute', label: 'Mudo' },
-  { value: 'beep', label: 'Apenas bipe' },
-  { value: 'voice-code', label: 'Voz: código de barras' },
-  { value: 'voice-name', label: 'Voz: categoria e nome' },
+/** Ordem EXIBIDA no seletor e SEGUIDA na fala: bipe → código → nome → valor. */
+export const SCAN_AUDIO_TOGGLES: { key: keyof ScanAudioFlags; label: string }[] = [
+  { key: 'beep', label: 'Bipe' },
+  { key: 'code', label: 'Código de barras' },
+  { key: 'name', label: 'Categoria e nome' },
+  { key: 'value', label: 'Valor' },
 ]
 
 /** ok = peça adicionada; notFound = código não encontrado; failed = encontrada, mas não adicionada */
 export type ScanOutcome = 'ok' | 'notFound' | 'failed'
 
-const DEFAULT_MODE: ScanAudioMode = 'mute'
+const DEFAULT_FLAGS: ScanAudioFlags = { beep: false, code: false, name: false, value: false }
 const VOICE_NOT_FOUND = 'Produto não encontrado'
 const SPEECH_TIMEOUT_MS = 8000
+/** Velocidade da fala do código dígito a dígito (6 dígitos ≈ 3 segundos). */
+export const CODE_SPEECH_RATE = 2.0
 
 function storageKey(userId: string | null | undefined): string {
+  return `maleta-scan-audio-flags:${userId || 'anon'}`
+}
+
+/** Chave LEGADA do modo único (Mudo/Apenas bipe/Voz:...), usada só na migração. */
+function legacyStorageKey(userId: string | null | undefined): string {
   return `maleta-scan-audio:${userId || 'anon'}`
 }
 
-/** Lê a escolha salva do usuário; qualquer valor inválido volta para "Mudo". */
-export function getScanAudioMode(userId: string | null | undefined): ScanAudioMode {
-  try {
-    const raw = window.localStorage.getItem(storageKey(userId))
-    const found = SCAN_AUDIO_MODES.find((m) => m.value === raw)
-    return found ? found.value : DEFAULT_MODE
-  } catch {
-    return DEFAULT_MODE
+/** Modo único antigo → switches equivalentes (voz sempre vinha com bipe antes). */
+function migrateLegacyMode(raw: string | null): ScanAudioFlags {
+  switch (raw) {
+    case 'beep':
+      return { beep: true, code: false, name: false, value: false }
+    case 'voice-code':
+      return { beep: true, code: true, name: false, value: false }
+    case 'voice-name':
+      return { beep: true, code: false, name: true, value: false }
+    default:
+      return { ...DEFAULT_FLAGS }
   }
 }
 
-export function saveScanAudioMode(userId: string | null | undefined, mode: ScanAudioMode): void {
+function sanitizeFlags(raw: unknown): ScanAudioFlags {
+  const obj = (raw || {}) as Partial<Record<keyof ScanAudioFlags, unknown>>
+  return {
+    beep: obj.beep === true,
+    code: obj.code === true,
+    name: obj.name === true,
+    value: obj.value === true,
+  }
+}
+
+/** Lê os switches salvos do usuário; migra o modo único antigo na primeira carga. */
+export function getScanAudioFlags(userId: string | null | undefined): ScanAudioFlags {
   try {
-    window.localStorage.setItem(storageKey(userId), mode)
+    const raw = window.localStorage.getItem(storageKey(userId))
+    if (raw) return sanitizeFlags(JSON.parse(raw))
+    // Migração: sem preferência nova, converte a escolha antiga (e a grava).
+    const flags = migrateLegacyMode(window.localStorage.getItem(legacyStorageKey(userId)))
+    window.localStorage.setItem(storageKey(userId), JSON.stringify(flags))
+    return flags
+  } catch {
+    return { ...DEFAULT_FLAGS }
+  }
+}
+
+export function saveScanAudioFlags(userId: string | null | undefined, flags: ScanAudioFlags): void {
+  try {
+    window.localStorage.setItem(storageKey(userId), JSON.stringify(flags))
   } catch {
     /* armazenamento indisponível — a escolha vale só nesta sessão */
   }
+}
+
+// ---------------------------------------------------------------------------
+// Aquecimento da lista de vozes (evita a voz masculina padrão na 1ª leitura)
+// ---------------------------------------------------------------------------
+
+let cachedVoice: SpeechSynthesisVoice | null = null
+let voicesResolved = false
+let voicesWarmed = false
+
+function pickPreferredPtBrVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | null {
+  const ptBr = voices.filter((v) => v.lang.toLowerCase().replace('_', '-').startsWith('pt-br'))
+  if (ptBr.length === 0) return null
+  // Preferência: vozes femininas conhecidas pt-BR; depois qualquer pt-BR
+  const preferred = ['luciana', 'francisca', 'maria', 'google português', 'google portugues']
+  return ptBr.find((v) => preferred.some((p) => v.name.toLowerCase().includes(p))) || ptBr[0]
+}
+
+/**
+ * Aquece e cacheia a voz feminina pt-BR: chamar na MONTAGEM da página.
+ * Em Chrome/Safari/Android getVoices() volta vazia na primeira chamada da
+ * sessão — ouvimos `voiceschanged` e ainda fazemos um polling curto, porque
+ * alguns navegadores nunca disparam o evento.
+ */
+export function initScanAudioVoices(): void {
+  if (voicesWarmed) return
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
+  voicesWarmed = true
+  const synth = window.speechSynthesis
+  const resolve = () => {
+    if (voicesResolved) return
+    try {
+      const voices = synth.getVoices()
+      if (voices.length === 0) return
+      cachedVoice = pickPreferredPtBrVoice(voices)
+      voicesResolved = true
+    } catch {
+      /* sem lista de vozes — segue com a voz padrão na hora da fala */
+    }
+  }
+  resolve()
+  if (voicesResolved) return
+  try {
+    synth.addEventListener?.('voiceschanged', resolve, { once: true })
+  } catch {
+    /* navegadores sem addEventListener — o polling cobre */
+  }
+  // Polling: cobre navegadores que nunca disparam voiceschanged
+  for (let i = 1; i <= 10; i++) window.setTimeout(resolve, i * 250)
 }
 
 let audioCtx: AudioContext | null = null
@@ -102,8 +197,8 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-/** Fala o texto em pt-BR. Sem voz pt-BR instalada, usa a voz padrão do aparelho. */
-export function speakText(text: string): Promise<void> {
+/** Fala o texto em pt-BR com a voz FEMININA cacheada (rate opcional, padrão 1). */
+export function speakText(text: string, opts?: { rate?: number }): Promise<void> {
   return new Promise((resolve) => {
     if (
       !text ||
@@ -117,13 +212,10 @@ export function speakText(text: string): Promise<void> {
     const synth = window.speechSynthesis
     const utt = new SpeechSynthesisUtterance(text)
     utt.lang = 'pt-BR'
+    utt.rate = opts?.rate && opts.rate > 0 ? opts.rate : 1
     try {
-      const voices = synth.getVoices()
-      const ptBr = voices.filter((v) => v.lang.toLowerCase().replace('_', '-').startsWith('pt-br'))
-      // Preferência: vozes femininas conhecidas pt-BR; depois qualquer pt-BR
-      const preferred = ['luciana', 'francisca', 'maria', 'google português', 'google portugues']
-      const voice =
-        ptBr.find((v) => preferred.some((p) => v.name.toLowerCase().includes(p))) || ptBr[0]
+      // Voz cacheada no aquecimento; sem cache (nunca aquecido), tenta agora.
+      const voice = cachedVoice ?? pickPreferredPtBrVoice(synth.getVoices())
       if (voice) utt.voice = voice
     } catch {
       /* sem lista de vozes — usa a padrão */
@@ -180,45 +272,122 @@ export function speakableCode(code: string): string {
     .join(', ')
 }
 
-/** Texto que a voz deve falar para o modo e resultado escolhidos (null = não fala).
- * `extraSuffix` (ex.: "repetido") entra no FINAL da frase, em qualquer modo com voz. */
-export function getScanSpeechText(
-  mode: ScanAudioMode,
+/** Remove "reais/real" e "centavos/centavo" do extenso (a fala do Valor não diz a moeda). */
+function stripCurrencyWords(text: string): string {
+  return text
+    .replace(/\s+de\s+(reais|real)$/i, '')
+    .replace(/\s+(reais|real|centavos|centavo)$/i, '')
+    .trim()
+}
+
+/**
+ * Preço falado SEM a palavra "reais": inteiro por extenso + " e " + centavos
+ * por extenso. Ex.: 149.95 → "cento e quarenta e nove e noventa e cinco";
+ * 120.00 → "cento e vinte". Retorna null quando não há valor para falar.
+ */
+export function speakablePrice(value: number | null | undefined): string | null {
+  if (value === null || value === undefined || !isFinite(value) || value <= 0) return null
+  const fixed = Math.round(value * 100) / 100
+  const inteira = Math.floor(fixed)
+  const centavos = Math.round((fixed - inteira) * 100)
+  const partes: string[] = []
+  if (inteira > 0) partes.push(stripCurrencyWords(valorPorExtenso(inteira)))
+  if (centavos > 0) partes.push(stripCurrencyWords(valorPorExtenso(centavos / 100)))
+  const spoken = partes.filter(Boolean).join(' e ').trim()
+  return spoken || null
+}
+
+/** Um trecho falado: texto + velocidade (só o código usa rate 2.0). */
+export interface ScanSpeechPart {
+  text: string
+  rate: number
+}
+
+/** Trechos a falar, NA ORDEM: código (rate 2.0) → categoria/nome → valor. */
+export function getScanSpeechParts(
+  flags: ScanAudioFlags,
   outcome: ScanOutcome,
   code: string,
   product?: Product | null,
   category?: { tipo: string; material: string } | null,
   extraSuffix?: string | null,
-): string | null {
-  let base: string | null = null
-  if (mode === 'voice-code') {
-    base = speakableCode(code) || null
-  } else if (mode === 'voice-name') {
+): ScanSpeechPart[] {
+  const parts: ScanSpeechPart[] = []
+  if (flags.code) {
+    const spoken = speakableCode(code)
+    if (spoken) parts.push({ text: spoken, rate: CODE_SPEECH_RATE })
+  }
+  if (flags.name) {
     if (outcome === 'notFound') {
-      base = VOICE_NOT_FOUND
+      parts.push({ text: VOICE_NOT_FOUND, rate: 1 })
     } else if (outcome === 'ok' && product) {
-      base = getSpokenCategoryAndName(product, category) || null
+      const spoken = getSpokenCategoryAndName(product, category)
+      if (spoken) parts.push({ text: spoken, rate: 1 })
     }
   }
-  if (!base) return null
-  return extraSuffix ? `${base}, ${extraSuffix}` : base
+  if (flags.value && outcome === 'ok' && product) {
+    const spoken = speakablePrice(product.selling_price)
+    if (spoken) parts.push({ text: spoken, rate: 1 })
+  }
+  // Sufixo (ex.: "repetido") entra no FINAL da última frase falada
+  if (extraSuffix && parts.length > 0) {
+    const last = parts[parts.length - 1]
+    parts[parts.length - 1] = { ...last, text: `${last.text}, ${extraSuffix}` }
+  }
+  return parts
+}
+
+function hasAnyFlag(flags: ScanAudioFlags): boolean {
+  return flags.beep || flags.code || flags.name || flags.value
 }
 
 /**
- * Dispara o feedback da leitura: bipe primeiro e, em seguida, a voz (se o modo tiver voz).
+ * Dispara o feedback da leitura: bipe primeiro (se ligado) e, em seguida, os
+ * trechos de voz na ordem código → categoria/nome → valor. Tudo desligado =
+ * silêncio total.
  */
 export async function playScanFeedback(
-  mode: ScanAudioMode,
+  flags: ScanAudioFlags,
   outcome: ScanOutcome,
   code: string,
   product?: Product | null,
   category?: { tipo: string; material: string } | null,
   extraSuffix?: string | null,
 ): Promise<void> {
-  if (mode === 'mute') return
-  const ms = playBeep(outcome === 'ok' ? 'ok' : 'error')
-  const speech = getScanSpeechText(mode, outcome, code, product, category, extraSuffix)
-  if (!speech) return
+  if (!hasAnyFlag(flags)) return
+  const ms = flags.beep ? playBeep(outcome === 'ok' ? 'ok' : 'error') : 0
+  const parts = getScanSpeechParts(flags, outcome, code, product, category, extraSuffix)
+  if (parts.length === 0) return
   if (ms > 0) await wait(ms + 80)
-  await speakText(speech)
+  for (const part of parts) {
+    await speakText(part.text, { rate: part.rate })
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Amostra do botão "testar som": mesma sequência do retorno real
+// ---------------------------------------------------------------------------
+
+const SAMPLE_CODE = '584975'
+const SAMPLE_NAME = 'Anel, Solitário Ouro 18k'
+const SAMPLE_PRICE = 149.95
+
+/** Toca a amostra do que estiver ligado, na mesma ordem da fala real. */
+export async function playScanSampleFeedback(flags: ScanAudioFlags): Promise<void> {
+  if (!hasAnyFlag(flags)) return
+  const ms = flags.beep ? playBeep('ok') : 0
+  const parts: ScanSpeechPart[] = []
+  if (flags.code) {
+    const spoken = speakableCode(SAMPLE_CODE)
+    if (spoken) parts.push({ text: spoken, rate: CODE_SPEECH_RATE })
+  }
+  if (flags.name) parts.push({ text: SAMPLE_NAME, rate: 1 })
+  if (flags.value) {
+    const spoken = speakablePrice(SAMPLE_PRICE)
+    if (spoken) parts.push({ text: spoken, rate: 1 })
+  }
+  if (ms > 0) await wait(ms + 80)
+  for (const part of parts) {
+    await speakText(part.text, { rate: part.rate })
+  }
 }

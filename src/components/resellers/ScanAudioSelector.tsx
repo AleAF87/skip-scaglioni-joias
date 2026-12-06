@@ -1,41 +1,42 @@
+import { useState } from 'react'
 import { Volume2 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
-import {
-  SCAN_AUDIO_MODES,
-  ScanAudioMode,
-  playScanFeedback,
-  speakText,
-} from '@/lib/scanAudioFeedback'
+import { Switch } from '@/components/ui/switch'
+import { playScanSampleFeedback, SCAN_AUDIO_TOGGLES, ScanAudioFlags } from '@/lib/scanAudioFeedback'
 
 interface ScanAudioSelectorProps {
-  value: ScanAudioMode
-  onChange: (mode: ScanAudioMode) => void
+  value: ScanAudioFlags
+  onChange: (flags: ScanAudioFlags) => void
 }
 
-const SAMPLE_CODE = '584975'
-const SAMPLE_SPEECH = 'Anel, Solitário Ouro 18k'
-
 /**
- * Seletor de retorno sonoro da leitura (4 opções em botões segmentados) com
- * botão de teste de som (ícone de alto-falante): toca a amostra na opção
- * atual — bipe primeiro e, depois (após a duração do bipe + 80ms), a voz.
- * Visível somente quando a opção não é "Mudo".
+ * Seletor de retorno sonoro da leitura: 4 switches COMBINÁVEIS, na ordem
+ * Bipe → Código de barras → Categoria e nome → Valor (a fala segue a mesma
+ * ordem). Todos desligados = silêncio total. Botão de teste de som toca a
+ * amostra do que estiver ligado. Preferência por usuário no aparelho.
  */
 export function ScanAudioSelector({ value, onChange }: ScanAudioSelectorProps) {
+  const [isTesting, setIsTesting] = useState(false)
+
+  const toggle = (key: keyof ScanAudioFlags) => {
+    onChange({ ...value, [key]: !value[key] })
+  }
+
+  const anyEnabled = SCAN_AUDIO_TOGGLES.some((t) => value[t.key])
+
   const handleTestSound = async () => {
-    // Mesma sequência do retorno real: bipe primeiro, voz depois.
-    // Sem produto: "apenas bipe" toca só o bipe; "voz: código" fala o código
-    // dentro de playScanFeedback; "voz: categoria e nome" fala a amostra abaixo.
-    await playScanFeedback(value, 'ok', SAMPLE_CODE)
-    if (value === 'voice-name') {
-      await speakText(SAMPLE_SPEECH)
+    setIsTesting(true)
+    try {
+      await playScanSampleFeedback(value)
+    } finally {
+      setIsTesting(false)
     }
   }
 
   return (
     <div
-      className="flex flex-wrap items-center gap-2"
+      className="flex flex-wrap items-center gap-x-3 gap-y-2"
       role="group"
       aria-label="Retorno sonoro da leitura"
     >
@@ -43,33 +44,27 @@ export function ScanAudioSelector({ value, onChange }: ScanAudioSelectorProps) {
         <Volume2 className="h-4 w-4" aria-hidden="true" />
         Áudio da leitura:
       </span>
-      <div className="flex flex-wrap gap-1.5">
-        {SCAN_AUDIO_MODES.map((opt) => {
-          const active = opt.value === value
-          return (
-            <button
-              key={opt.value}
-              type="button"
-              aria-pressed={active}
-              onClick={() => onChange(opt.value)}
-              className={`text-xs h-8 px-3 rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7A5C2E] ${
-                active
-                  ? 'bg-[#7A5C2E] border-[#7A5C2E] text-white font-semibold'
-                  : 'bg-white border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8]'
-              }`}
-            >
-              {opt.label}
-            </button>
-          )
-        })}
-      </div>
-      {value !== 'mute' && (
+      {SCAN_AUDIO_TOGGLES.map((opt) => (
+        <label
+          key={opt.key}
+          className="flex items-center gap-1.5 text-xs text-[#7A5C2E] cursor-pointer select-none"
+        >
+          <Switch
+            checked={value[opt.key]}
+            onCheckedChange={() => toggle(opt.key)}
+            aria-label={`Retorno sonoro: ${opt.label}`}
+          />
+          {opt.label}
+        </label>
+      ))}
+      {anyEnabled && (
         <Button
           type="button"
           variant="outline"
           size="sm"
+          disabled={isTesting}
           onClick={() => void handleTestSound()}
-          aria-label={`Testar som da opção ${SCAN_AUDIO_MODES.find((m) => m.value === value)?.label}`}
+          aria-label="Testar som do retorno sonoro ligado"
           title="Tocar amostra do retorno sonoro"
           className="h-8 px-2.5 rounded-full border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8]"
         >

@@ -1,27 +1,40 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { getScanAudioMode, saveScanAudioMode, ScanAudioMode } from '@/lib/scanAudioFeedback'
+import {
+  getScanAudioFlags,
+  initScanAudioVoices,
+  saveScanAudioFlags,
+  ScanAudioFlags,
+} from '@/lib/scanAudioFeedback'
 
 /**
  * Controle do retorno sonoro da leitura na montagem da maleta.
- * - Escolha por usuário, salva no localStorage (`maleta-scan-audio:<userId>`).
- * - `audioModeRef` dá o modo atual para callbacks/ref (o processScan lê dele
+ * - 4 switches combináveis (bipe, código, categoria/nome, valor), por usuário,
+ *   salvos no localStorage (`maleta-scan-audio-flags:<userId>`), com migração
+ *   automática da preferência antiga do modo único.
+ * - `audioFlagsRef` dá o estado atual para callbacks/ref (o processScan lê dele
  *   sem recriar closures a cada troca de opção).
- * - `changeAudioMode` persiste e devolve a nova escolha.
+ * - Aquece a lista de vozes na montagem (voz feminina pt-BR já na 1ª leitura).
  */
 export function useScanAudio(userId: string | null | undefined) {
-  const [audioMode, setAudioMode] = useState<ScanAudioMode>(() => getScanAudioMode(userId))
-  const audioModeRef = useRef<ScanAudioMode>(audioMode)
+  const [audioFlags, setAudioFlags] = useState<ScanAudioFlags>(() => getScanAudioFlags(userId))
+  const audioFlagsRef = useRef<ScanAudioFlags>(audioFlags)
 
-  const changeAudioMode = useCallback(
-    (mode: ScanAudioMode): ScanAudioMode => {
-      audioModeRef.current = mode
-      setAudioMode(mode)
-      saveScanAudioMode(userId, mode)
-      return mode
+  const changeAudioFlags = useCallback(
+    (flags: ScanAudioFlags): ScanAudioFlags => {
+      audioFlagsRef.current = flags
+      setAudioFlags(flags)
+      saveScanAudioFlags(userId, flags)
+      return flags
     },
     [userId],
   )
 
-  return { audioMode, audioModeRef, changeAudioMode }
+  // Aquecimento das vozes desde a montagem (evita a voz masculina padrão na
+  // primeira leitura da sessão).
+  useEffect(() => {
+    initScanAudioVoices()
+  }, [])
+
+  return { audioFlags, audioFlagsRef, changeAudioFlags }
 }
