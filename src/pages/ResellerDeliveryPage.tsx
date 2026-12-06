@@ -870,6 +870,15 @@ export default function ResellerDeliveryPage() {
   // Quadro de totais dos blocos: colunas crescem a cada novo bloco
   const closedTotal = blocksState.closedBlocks.reduce((a, b) => a + b, 0)
   const hasBlocks = blocksState.closedBlocks.length > 0
+  // v0.0.364 — Bloco EM ABERTO somando ao vivo: as peças lançadas desde o
+  // último "Separar Bloco" aparecem sempre como a próxima coluna do quadro
+  // ("Bloco 1 = 1" já na primeira peça lida), antes de o bloco ser fechado.
+  // É SÓ exibição: a contagem é derivada do estado do rascunho
+  // (totalPieces - peças já em blocos fechados), sem gravar nada novo.
+  const openBlockPieces = Math.max(0, totalPieces - closedTotal)
+  const openBlockIndex = blocksState.closedBlocks.length // 0-based
+  const showOpenBlockColumn = hasBlocks || openBlockPieces > 0 || totalPieces > 0
+  const columnCount = blocksState.closedBlocks.length + (showOpenBlockColumn ? 1 : 0)
   const blocksSummary = (
     <div
       className="rounded-xl border border-[#C6A664]/60 overflow-x-auto text-[11px] max-w-full"
@@ -879,7 +888,7 @@ export default function ResellerDeliveryPage() {
         <thead>
           <tr className="bg-[#F3EAD8]">
             <th
-              colSpan={Math.max(1, blocksState.closedBlocks.length)}
+              colSpan={Math.max(1, columnCount)}
               className="px-3 py-1 text-[#7A5C2E] font-bold border-b border-[#C6A664]/60"
             >
               blocos
@@ -892,15 +901,22 @@ export default function ResellerDeliveryPage() {
             </th>
           </tr>
           <tr>
-            {hasBlocks ? (
-              blocksState.closedBlocks.map((pieces, idx) => (
-                <th
-                  key={`block-${idx}-${pieces}`}
-                  className="px-3 py-1 text-center text-[#2D2A26] font-semibold border-b border-t border-[#C6A664]/40 whitespace-nowrap"
-                >
-                  bloco {idx + 1}
-                </th>
-              ))
+            {blocksState.closedBlocks.map((pieces, idx) => (
+              <th
+                key={`block-${idx}-${pieces}`}
+                className="px-3 py-1 text-center text-[#2D2A26] font-semibold border-b border-t border-[#C6A664]/40 whitespace-nowrap"
+              >
+                bloco {idx + 1}
+              </th>
+            ))}
+            {showOpenBlockColumn ? (
+              <th
+                key={`block-open-${openBlockIndex}`}
+                title="Bloco em aberto — peças desde o último 'Separar Bloco'"
+                className="px-3 py-1 text-center text-[#8C8275] font-semibold border-b border-t border-dashed border-[#C6A664]/40 whitespace-nowrap"
+              >
+                bloco {openBlockIndex + 1} *
+              </th>
             ) : (
               <th className="px-3 py-1 text-center text-[#8C8275] font-normal border-b border-t border-[#C6A664]/40">
                 —
@@ -910,34 +926,50 @@ export default function ResellerDeliveryPage() {
         </thead>
         <tbody>
           <tr>
-            {hasBlocks ? (
-              blocksState.closedBlocks.map((pieces, idx) => (
-                <td
-                  key={`qty-${idx}-${pieces}`}
-                  className="p-0 border-t border-[#C6A664]/40 whitespace-nowrap"
+            {blocksState.closedBlocks.map((pieces, idx) => (
+              <td
+                key={`qty-${idx}-${pieces}`}
+                className="p-0 border-t border-[#C6A664]/40 whitespace-nowrap"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleBlockCardClick(idx)}
+                  aria-pressed={targetBlockIndex === idx}
+                  aria-label={`Ler próximas peças no bloco ${idx + 1} (${pieces} peça(s))`}
+                  className={`w-full h-full px-3 py-1 text-center text-[#2D2A26] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7A5C2E] ${
+                    targetBlockIndex === idx
+                      ? 'bg-[#7A5C2E] text-white font-bold'
+                      : 'hover:bg-[#F3EAD8]'
+                  }`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => handleBlockCardClick(idx)}
-                    aria-pressed={targetBlockIndex === idx}
-                    aria-label={`Ler próximas peças no bloco ${idx + 1} (${pieces} peça(s))`}
-                    className={`w-full h-full px-3 py-1 text-center text-[#2D2A26] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7A5C2E] ${
-                      targetBlockIndex === idx
-                        ? 'bg-[#7A5C2E] text-white font-bold'
-                        : 'hover:bg-[#F3EAD8]'
-                    }`}
-                  >
-                    <strong>{pieces}</strong> peça(s)
-                  </button>
-                </td>
-              ))
+                  <strong>{pieces}</strong> peça(s)
+                </button>
+              </td>
+            ))}
+            {showOpenBlockColumn ? (
+              <td className="p-0 border-t border-dashed border-[#C6A664]/40 whitespace-nowrap">
+                <button
+                  type="button"
+                  onClick={() => setTargetBlockIndex(null)}
+                  aria-pressed={targetBlockIndex === null}
+                  aria-label={`Ler próximas peças no bloco em aberto ${openBlockIndex + 1} (${openBlockPieces} peça(s))`}
+                  title="Bloco em aberto — leitura normal, sem bloco-alvo"
+                  className={`w-full h-full px-3 py-1 text-center text-[#2D2A26] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7A5C2E] ${
+                    targetBlockIndex === null
+                      ? 'bg-[#7A5C2E] text-white font-bold'
+                      : 'hover:bg-[#F3EAD8]'
+                  }`}
+                >
+                  <strong>{openBlockPieces}</strong> peça(s)
+                </button>
+              </td>
             ) : (
               <td className="px-3 py-1 text-center text-[#8C8275] border-t border-[#C6A664]/40">
                 nenhuma peça separada
               </td>
             )}
             <td className="px-3 py-1 text-center font-bold text-[#7A5C2E] bg-[#FDFBF7] border-l border-t border-[#C6A664]/40 whitespace-nowrap">
-              {closedTotal} peça(s)
+              {totalPieces} peça(s)
             </td>
           </tr>
         </tbody>
