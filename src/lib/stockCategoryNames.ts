@@ -1,3 +1,4 @@
+import pb from '@/lib/pocketbase/client'
 import { Product } from '@/types'
 
 /**
@@ -33,5 +34,40 @@ export function resolveStockTypeMaterialNames(p: Product | null | undefined): {
   return {
     tipo: tipoLinks[0] || p.expand?.type?.name || '',
     material: materialLinks.join(', ') || p.expand?.material?.name || '',
+  }
+}
+
+/**
+ * Busca os nomes de Tipo/Material no backend para um produto que chega SEM
+ * expand de categorias (ex.: produto do resolve-barcode na maleta).
+ * Usa o MESMO critério da página /estoque: links do grupo "metal" são
+ * Material, os demais são Tipo; fallback legado nos campos type/material.
+ */
+export async function fetchStockTypeMaterialNames(
+  productId: string,
+): Promise<{ tipo: string; material: string }> {
+  try {
+    const links = await pb.collection('product_category_links').getFullList({
+      filter: `product = '${productId.replace(/'/g, "\\'")}'`,
+      expand: 'category',
+    })
+    const tipoLinks: string[] = []
+    const materialLinks: string[] = []
+    for (const link of links || []) {
+      const cat = link.expand?.category as { name?: string; group?: string } | undefined
+      if (!cat?.name) continue
+      if (cat.group === 'metal') materialLinks.push(cat.name)
+      else tipoLinks.push(cat.name)
+    }
+    if (tipoLinks.length === 0 && materialLinks.length === 0) {
+      // Fallback legado: precisa do registro do produto (campos type/material)
+      const prod = await pb.collection('products').getOne<Product>(productId, {
+        expand: 'type,material',
+      })
+      return { tipo: prod.expand?.type?.name || '', material: prod.expand?.material?.name || '' }
+    }
+    return { tipo: tipoLinks[0] || '', material: materialLinks.join(', ') }
+  } catch {
+    return { tipo: '', material: '' }
   }
 }

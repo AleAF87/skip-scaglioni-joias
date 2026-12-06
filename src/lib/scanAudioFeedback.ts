@@ -121,7 +121,7 @@ export function speakText(text: string): Promise<void> {
       const voices = synth.getVoices()
       const ptBr = voices.filter((v) => v.lang.toLowerCase().replace('_', '-').startsWith('pt-br'))
       // Preferência: vozes femininas conhecidas pt-BR; depois qualquer pt-BR
-      const preferred = ['luciana', 'francisca', 'google português', 'google portugues']
+      const preferred = ['luciana', 'francisca', 'maria', 'google português', 'google portugues']
       const voice =
         ptBr.find((v) => preferred.some((p) => v.name.toLowerCase().includes(p))) || ptBr[0]
       if (voice) utt.voice = voice
@@ -144,11 +144,16 @@ export function speakText(text: string): Promise<void> {
   })
 }
 
-/** "Categoria, Nome do produto" (ex.: "Anel, Solitário Ouro 18k"); sem categoria, só o nome. */
-export function getSpokenCategoryAndName(p: Product): string {
+/** "Categoria, Nome do produto" (ex.: "Anel, Solitário Ouro 18k"); sem categoria, só o nome.
+ * `category` (opcional) sobrepõe a resolução local: usada quando o produto veio SEM
+ * expand de categorias (ex.: resolve-barcode) e os nomes foram buscados à parte. */
+export function getSpokenCategoryAndName(
+  p: Product,
+  category?: { tipo: string; material: string } | null,
+): string {
   const name = (p.nome_produto || p.description || '').trim()
   // Mesma resolução da página /estoque (Tipo; cai no Material se não houver Tipo)
-  const { tipo, material } = resolveStockTypeMaterialNames(p)
+  const { tipo, material } = category || resolveStockTypeMaterialNames(p)
   const categoryName = (tipo || material).trim()
   return categoryName ? `${categoryName}, ${name}` : name
 }
@@ -175,19 +180,28 @@ export function speakableCode(code: string): string {
     .join(', ')
 }
 
-/** Texto que a voz deve falar para o modo e resultado escolhidos (null = não fala). */
+/** Texto que a voz deve falar para o modo e resultado escolhidos (null = não fala).
+ * `extraSuffix` (ex.: "repetido") entra no FINAL da frase, em qualquer modo com voz. */
 export function getScanSpeechText(
   mode: ScanAudioMode,
   outcome: ScanOutcome,
   code: string,
   product?: Product | null,
+  category?: { tipo: string; material: string } | null,
+  extraSuffix?: string | null,
 ): string | null {
-  if (mode === 'voice-code') return speakableCode(code) || null
-  if (mode === 'voice-name') {
-    if (outcome === 'notFound') return VOICE_NOT_FOUND
-    if (outcome === 'ok' && product) return getSpokenCategoryAndName(product) || null
+  let base: string | null = null
+  if (mode === 'voice-code') {
+    base = speakableCode(code) || null
+  } else if (mode === 'voice-name') {
+    if (outcome === 'notFound') {
+      base = VOICE_NOT_FOUND
+    } else if (outcome === 'ok' && product) {
+      base = getSpokenCategoryAndName(product, category) || null
+    }
   }
-  return null
+  if (!base) return null
+  return extraSuffix ? `${base}, ${extraSuffix}` : base
 }
 
 /**
@@ -198,10 +212,12 @@ export async function playScanFeedback(
   outcome: ScanOutcome,
   code: string,
   product?: Product | null,
+  category?: { tipo: string; material: string } | null,
+  extraSuffix?: string | null,
 ): Promise<void> {
   if (mode === 'mute') return
   const ms = playBeep(outcome === 'ok' ? 'ok' : 'error')
-  const speech = getScanSpeechText(mode, outcome, code, product)
+  const speech = getScanSpeechText(mode, outcome, code, product, category, extraSuffix)
   if (!speech) return
   if (ms > 0) await wait(ms + 80)
   await speakText(speech)
