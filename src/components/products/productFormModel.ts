@@ -216,9 +216,7 @@ export function buildExistingGalleryFromProduct(
     })
   }
 
-  // Garante exatamente um selo PRINCIPAL quando a galeria tem fotos
-  if (existing.length > 0 && !existing.some((i) => i.isPrincipal)) {
-    existing[0].isPrincipal = true
-  }
-  return existing
+  // Exatamente UM selo PRINCIPAL: o da capa real (primeira foto da galeria).
+  // Fotos distintas marcadas como principal em product_images perdem o selo.
+  return existing.map((item, index) => ({ ...item, isPrincipal: index === 0 }))
 }
