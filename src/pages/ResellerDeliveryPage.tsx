@@ -1141,9 +1141,6 @@ export default function ResellerDeliveryPage() {
                           {formatCurrency(prod.selling_price)}
                         </p>
                         <CategoryLine product={prod} names={categoryNames} />
-                        {/* Categoria (Tipo/Material) igual ao /estoque; busca no
-                            cliente quando o produto chega sem expand de links */}
-                        <EnsureNamesOnRender product={prod} />
                       </div>
                     </div>
                     <Button
