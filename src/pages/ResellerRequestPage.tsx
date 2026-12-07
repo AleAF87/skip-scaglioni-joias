@@ -5,7 +5,7 @@ import pb from '@/lib/pocketbase/client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Textarea } from '@/components/ui/textarea'
+
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Sparkles, ArrowLeft, Upload, CheckCircle2, Handshake } from 'lucide-react'
 import { toast } from 'sonner'
@@ -39,18 +39,56 @@ export default function ResellerRequestPage() {
 
   // Converte erros do PocketBase (ClientResponseError) em mensagens amigáveis,
   // incluindo erros de validação por campo (err.response.data.data).
+  const FIELD_LABELS: Record<string, string> = {
+    email: 'E-mail',
+    password: 'Senha',
+    name: 'Nome completo',
+    phone: 'Telefone/WhatsApp',
+    document: 'CPF/CNPJ',
+    birth_date: 'Data de nascimento',
+    address_street: 'Rua/Logradouro',
+    address_number: 'Número',
+    address_complement: 'Complemento',
+    address_neighborhood: 'Bairro',
+    address_zip: 'CEP',
+    city: 'Cidade',
+    state: 'Estado (UF)',
+    user: 'Usuário',
+    status: 'Status',
+    attachments: 'Anexos',
+  }
+
+  const describeFieldError = (field: string, info: any): string => {
+    const label = FIELD_LABELS[field] || field
+    const code = String(info?.code || '')
+    if (code === 'validation_not_unique') {
+      if (field === 'email') {
+        return 'Este e-mail já está cadastrado. Se já enviou uma solicitação, aguarde a aprovação ou use outro e-mail.'
+      }
+      return `O valor do campo ${label} já está em uso por outro cadastro.`
+    }
+    if (code === 'validation_required') return `Preencha o campo ${label}.`
+    if (code === 'validation_invalid_email')
+      return 'Informe um e-mail válido (ex.: nome@exemplo.com).'
+    if (code === 'validation_length_out_of_range') {
+      const min = info?.params?.min
+      const max = info?.params?.max
+      if (min && max) return `O campo ${label} deve ter entre ${min} e ${max} caracteres.`
+      if (min) return `O campo ${label} deve ter pelo menos ${min} caracteres.`
+      return `O campo ${label} está muito curto ou muito longo.`
+    }
+    if (code === 'validation_values_mismatch')
+      return 'Os valores informados não coincidem. Verifique os dados e tente novamente.'
+    const raw = (info?.message || info || '') as string
+    if (raw && raw !== 'Failed to create record.') return `${label}: ${raw}`
+    return ''
+  }
+
   const buildSubmitErrorMessage = (err: any): string => {
-    const fieldErrors = err?.response?.data?.data || err?.response?.data
+    const fieldErrors = err?.response?.data?.data
     if (fieldErrors && typeof fieldErrors === 'object' && !Array.isArray(fieldErrors)) {
       const msgs = Object.entries(fieldErrors)
-        .map(([field, info]: [string, any]) => {
-          const raw = (info?.message || info || '') as string
-          if (!raw) return ''
-          if (field === 'email' && raw.toLowerCase().includes('unique')) {
-            return 'Este e-mail já está cadastrado. Se já enviou uma solicitação, aguarde a aprovação ou entre em contato.'
-          }
-          return raw
-        })
+        .map(([field, info]: [string, any]) => describeFieldError(field, info))
         .filter(Boolean)
       if (msgs.length > 0) return msgs.join(' ')
     }
@@ -63,6 +101,19 @@ export default function ResellerRequestPage() {
     return err?.message || 'Verifique seus dados e tente novamente.'
   }
 
+  // Indica se o erro do create de "users" foi por e-mail já existente (ex.: tentativa
+  // anterior criou o usuário mas falhou depois — caso real registrado nos logs).
+  const isEmailNotUniqueError = (err: any): boolean => {
+    const fieldErrors = err?.response?.data?.data
+    const emailErr = fieldErrors?.email
+    if (emailErr) {
+      if (String(emailErr.code || '') === 'validation_not_unique') return true
+      const msg = String(emailErr.message || '').toLowerCase()
+      if (msg.includes('unique')) return true
+    }
+    return false
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setLoading(true)
@@ -71,36 +122,53 @@ export default function ResellerRequestPage() {
 
     try {
       // 1. Create User account with role 'reseller' and status 'pending'
-      const userRec = await pb.collection('users').create({
-        email: email.trim(),
-        password: password,
-        passwordConfirm: password,
-        name: name.trim(),
-        role: 'reseller',
-        status: 'pending',
-        phone: phone.trim(),
-        document: document.trim(),
-        birth_date: birthDate.trim(),
-        address_street: street.trim(),
-        address_number: number.trim(),
-        address_complement: complement.trim(),
-        address_neighborhood: neighborhood.trim(),
-        address_zip: zip.trim(),
-        city: city.trim(),
-        state: state.trim().toUpperCase(),
-      })
-      userRecId = userRec.id
+      try {
+        const userRec = await pb.collection('users').create({
+          email: email.trim(),
+          password: password,
+          passwordConfirm: password,
+          name: name.trim(),
+          role: 'reseller',
+          status: 'pending',
+          phone: phone.trim(),
+          document: document.trim(),
+          birth_date: birthDate.trim(),
+          address_street: street.trim(),
+          address_number: number.trim(),
+          address_complement: complement.trim(),
+          address_neighborhood: neighborhood.trim(),
+          address_zip: zip.trim(),
+          city: city.trim(),
+          state: state.trim().toUpperCase(),
+        })
+        userRecId = userRec.id
+      } catch (userErr: any) {
+        if (!isEmailNotUniqueError(userErr)) throw userErr
+        // Tentativa anterior pode ter criado o usuário mas falhado depois
+        // (registro parcial). Autentica com as credenciais informadas e segue
+        // para criar o registro da revendedora com o usuário já existente.
+        await pb.collection('users').authWithPassword(email.trim(), password)
+        userRecId = pb.authStore.model?.id ?? null
+        if (!userRecId) {
+          throw new Error(
+            'Já existe um cadastro com este e-mail e não foi possível confirmar a senha. ' +
+              'Se já enviou uma solicitação, aguarde a aprovação ou entre em contato com a administração.',
+          )
+        }
+      }
 
       // 1.5 Autentica o usuário recém-criado: a regra de create da coleção
       // 'resellers' exige @request.auth.id != ''. Sem esta sessão, o create
       // abaixo morria com 400 "Failed to create record." (erro reportado).
-      await pb
-        .collection('users')
-        .authWithPassword(email.trim(), password)
-        .catch(() => {
-          // Se a autenticação falhar, a tentativa seguinte ainda roda —
-          // mas o erro real, se houver, virá do create da revendedora.
-        })
+      if (!pb.authStore.isValid || pb.authStore.model?.id !== userRecId) {
+        await pb
+          .collection('users')
+          .authWithPassword(email.trim(), password)
+          .catch(() => {
+            // Se a autenticação falhar, a tentativa seguinte ainda roda —
+            // mas o erro real, se houver, virá do create da revendedora.
+          })
+      }
 
       // 2. Create Reseller record with attachments (somente campos existentes na coleção)
       const buildFormData = (onlyEssentials: boolean) => {
@@ -140,7 +208,9 @@ export default function ResellerRequestPage() {
       toast.success('Solicitação enviada com sucesso!')
     } catch (err: any) {
       console.error(err)
-      toast.error('Erro ao enviar solicitação: ' + buildSubmitErrorMessage(err))
+      toast.error('Erro ao enviar solicitação: ' + buildSubmitErrorMessage(err), {
+        duration: 10000,
+      })
     } finally {
       // Encerra qualquer sessão aberta pela autenticação temporária: o
       // cadastro fica pendente de aprovação e o acesso só é liberado depois.
