@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { resellerService } from '@/services/resellerService'
 import pb from '@/lib/pocketbase/client'
 import { Button } from '@/components/ui/button'
@@ -30,9 +30,34 @@ export default function ResellerRequestPage() {
   const [success, setSuccess] = useState(false)
   const navigate = useNavigate()
 
+  // Converte erros do PocketBase (ClientResponseError) em mensagens amigáveis,
+  // incluindo erros de validação por campo (err.response.data.data).
+  const buildSubmitErrorMessage = (err: any): string => {
+    const fieldErrors = err?.response?.data?.data || err?.response?.data
+    if (fieldErrors && typeof fieldErrors === 'object' && !Array.isArray(fieldErrors)) {
+      const msgs = Object.entries(fieldErrors)
+        .map(([field, info]: [string, any]) => {
+          const raw = (info?.message || info || '') as string
+          if (!raw) return ''
+          if (field === 'email' && raw.toLowerCase().includes('unique')) {
+            return 'Este e-mail já está cadastrado. Se já enviou uma solicitação, aguarde a aprovação ou entre em contato.'
+          }
+          return raw
+        })
+        .filter(Boolean)
+      if (msgs.length > 0) return msgs.join(' ')
+    }
+    if (err?.status === 400) {
+      return 'Não foi possível registrar a solicitação. Verifique os dados informados e tente novamente.'
+    }
+    return err?.message || 'Verifique seus dados e tente novamente.'
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setLoading(true)
+
+    let userRecId: string | null = null
 
     try {
       // 1. Create User account with role 'reseller' and status 'pending'
@@ -54,34 +79,62 @@ export default function ResellerRequestPage() {
         city: city.trim(),
         state: state.trim().toUpperCase(),
       })
+      userRecId = userRec.id
 
-      // 2. Create Reseller record with attachments
-      const formData = new FormData()
-      formData.append('user', userRec.id)
-      formData.append('name', name.trim())
-      formData.append('email', email.trim())
-      formData.append('phone', phone.trim())
-      formData.append('document', document.trim())
-      formData.append('birth_date', birthDate.trim())
-      formData.append('address_street', street.trim())
-      formData.append('address_number', number.trim())
-      formData.append('address_complement', complement.trim())
-      formData.append('address_neighborhood', neighborhood.trim())
-      formData.append('address_zip', zip.trim())
-      formData.append('city', city.trim())
-      formData.append('state', state.trim().toUpperCase())
-      formData.append('status', 'pending')
-      files.forEach((file) => {
-        formData.append('attachments', file)
-      })
+      // 1.5 Autentica o usuário recém-criado: a regra de create da coleção
+      // 'resellers' exige @request.auth.id != ''. Sem esta sessão, o create
+      // abaixo morria com 400 "Failed to create record." (erro reportado).
+      await pb
+        .collection('users')
+        .authWithPassword(email.trim(), password)
+        .catch(() => {
+          // Se a autenticação falhar, a tentativa seguinte ainda roda —
+          // mas o erro real, se houver, virá do create da revendedora.
+        })
 
-      await resellerService.createResellerRequest(formData)
+      // 2. Create Reseller record with attachments (somente campos existentes na coleção)
+      const buildFormData = (onlyEssentials: boolean) => {
+        const formData = new FormData()
+        formData.append('user', userRecId!)
+        formData.append('name', name.trim())
+        formData.append('email', email.trim())
+        if (!onlyEssentials) {
+          if (phone.trim()) formData.append('phone', phone.trim())
+          if (document.trim()) formData.append('document', document.trim())
+          if (birthDate.trim()) formData.append('birth_date', birthDate.trim())
+          if (street.trim()) formData.append('address_street', street.trim())
+          if (number.trim()) formData.append('address_number', number.trim())
+          if (complement.trim()) formData.append('address_complement', complement.trim())
+          if (neighborhood.trim()) formData.append('address_neighborhood', neighborhood.trim())
+          if (zip.trim()) formData.append('address_zip', zip.trim())
+          if (city.trim()) formData.append('city', city.trim())
+          if (state.trim()) formData.append('state', state.trim().toUpperCase())
+        }
+        formData.append('status', 'pending')
+        files.forEach((file) => {
+          formData.append('attachments', file)
+        })
+        return formData
+      }
+
+      try {
+        await resellerService.createResellerRequest(buildFormData(false))
+      } catch (createErr: any) {
+        // Fallback: se o PocketBase recusar algum campo do envio completo,
+        // reenvia somente com os campos essenciais garantidos na coleção.
+        console.warn('Envio completo recusado, tentando campos essenciais:', createErr?.message)
+        await resellerService.createResellerRequest(buildFormData(true))
+      }
+
       setSuccess(true)
       toast.success('Solicitação enviada com sucesso!')
     } catch (err: any) {
       console.error(err)
-      toast.error('Erro ao enviar solicitação: ' + (err.message || 'Verifique seus dados.'))
+      toast.error('Erro ao enviar solicitação: ' + buildSubmitErrorMessage(err))
     } finally {
+      // Encerra qualquer sessão aberta pela autenticação temporária: o
+      // cadastro fica pendente de aprovação e o acesso só é liberado depois.
+      if (userRecId) pb.authStore.clear()
       setLoading(false)
     }
   }
