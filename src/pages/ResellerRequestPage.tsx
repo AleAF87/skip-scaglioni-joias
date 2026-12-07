@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { resellerService } from '@/services/resellerService'
 import pb from '@/lib/pocketbase/client'
 import { Button } from '@/components/ui/button'
@@ -29,6 +29,13 @@ export default function ResellerRequestPage() {
   const [loading, setLoading] = useState(false)
   const [success, setSuccess] = useState(false)
   const navigate = useNavigate()
+  // Redireciona para o login após o sucesso do envio (fluxo de solicitação).
+  React.useEffect(() => {
+    if (success) {
+      const t = setTimeout(() => navigate('/login'), 8000)
+      return () => clearTimeout(t)
+    }
+  }, [success, navigate])
 
   // Converte erros do PocketBase (ClientResponseError) em mensagens amigáveis,
   // incluindo erros de validação por campo (err.response.data.data).
@@ -49,6 +56,9 @@ export default function ResellerRequestPage() {
     }
     if (err?.status === 400) {
       return 'Não foi possível registrar a solicitação. Verifique os dados informados e tente novamente.'
+    }
+    if (err?.status === 403 || err?.status === 404) {
+      return 'O envio foi recusado pelo servidor (permissão de cadastro). Por favor, entre em contato com a administração da joalheria para concluir seu cadastro.'
     }
     return err?.message || 'Verifique seus dados e tente novamente.'
   }
