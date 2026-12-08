@@ -15,6 +15,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Loader2,
+  Clock,
   X,
 } from 'lucide-react'
 import {
@@ -44,14 +45,13 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Card, CardHeader, CardTitle, CardContent, CardDescription } from '@/components/ui/card'
+import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { DeliveryConsignmentTermModal } from '@/components/DeliveryConsignmentTermModal'
 import { PickingListModal } from '@/components/PickingListModal'
 import { ImageLightbox } from '@/components/ImageLightbox'
 import { ResellerFinancialContent } from '@/pages/ResellerFinancial'
 import { ResellerReturnsIssuesContent } from '@/pages/ResellerReturnsAndIssues'
-import { ResellerDirectCreateModal } from '@/components/resellers/ResellerDirectCreateModal'
 import pb from '@/lib/pocketbase/client'
 import { getDeliveryDisplayStatus } from '@/lib/deliveryStatus'
 import { toast } from 'sonner'
@@ -80,7 +80,6 @@ export default function ResellersUnifiedPage() {
   >('deliveries')
 
   const [isStockModalOpen, setIsStockModalOpen] = useState(false)
-  const [isDirectCreateModalOpen, setIsDirectCreateModalOpen] = useState(false)
 
   // Deliveries List
   const [deliveries, setDeliveries] = useState<ResellerDelivery[]>([])
@@ -110,6 +109,10 @@ export default function ResellersUnifiedPage() {
   const [lightboxPhotos, setLightboxPhotos] = useState<string[]>([])
   const [lightboxTitle, setLightboxTitle] = useState('')
   const [lightboxIndex, setLightboxIndex] = useState(0)
+
+  // v0.0.369: contagem de solicitações de revendedora aguardando aprovação
+  // (fonte: coleção users, role reseller, status pendente)
+  const [pendingResellerCount, setPendingResellerCount] = useState<number>(0)
 
   const handleOpenLightbox = (p: Product, initialIdx: number = 0) => {
     const urls: string[] = []
@@ -148,6 +151,13 @@ export default function ResellersUnifiedPage() {
           return true
         })
         setResellers(loadedResellers)
+
+        // v0.0.369: quantidade de solicitações de revendedora aguardando aprovação
+        // (fonte: coleção users, role reseller, status pendente)
+        pb.collection('users')
+          .getList(1, 1, { filter: "role = 'reseller' && status = 'pending'" })
+          .then((pendingUsers) => setPendingResellerCount(pendingUsers.totalItems))
+          .catch((err) => console.error('Erro ao contar solicitações pendentes:', err))
 
         // Load all stock items for the overview
         try {
@@ -432,7 +442,7 @@ export default function ResellersUnifiedPage() {
             {isAdmin && (
               <div className="flex items-center gap-2 self-start sm:self-center">
                 <Button
-                  onClick={() => setIsDirectCreateModalOpen(true)}
+                  onClick={() => navigate('/usuarios')}
                   className="bg-[#7A5C2E] hover:bg-[#634923] text-white font-medium text-xs h-9 px-4 shadow-sm flex items-center gap-2"
                 >
                   <Plus className="h-4 w-4" />
@@ -441,6 +451,34 @@ export default function ResellersUnifiedPage() {
               </div>
             )}
           </div>
+
+          {/* Card amarelo pulsante: solicitações de revendedora aguardando aprovação */}
+          {canManage && pendingResellerCount > 0 && (
+            <button
+              type="button"
+              onClick={() => navigate('/usuarios?status=pending&role=reseller')}
+              aria-label="Ver solicitações pendentes de aprovação em Usuários"
+              className="block w-full text-left rounded-2xl border-2 border-[#E5B93C] bg-[#FFF8E1] px-5 py-4 shadow-sm hover:border-[#C6A664] hover:bg-[#FFF3C4] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C6A664] motion-safe:animate-pulse"
+            >
+              <div className="flex items-center gap-4">
+                <div className="p-3 rounded-xl bg-[#F5D76E]/40 text-[#8a6d1a] shrink-0">
+                  <Clock className="h-6 w-6" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-base font-bold text-[#7A5C2E]">
+                    {pendingResellerCount}{' '}
+                    {pendingResellerCount === 1
+                      ? 'solicitação de revendedora'
+                      : 'solicitações de revendedora'}{' '}
+                    aguardando aprovação
+                  </p>
+                  <p className="text-xs text-[#8C8275] mt-0.5">
+                    Clique para revisar e aprovar na página de Usuários.
+                  </p>
+                </div>
+              </div>
+            </button>
+          )}
 
           {/* Cards de Resumos no topo */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1034,28 +1072,6 @@ export default function ResellersUnifiedPage() {
             </div>
           </DialogContent>
         </Dialog>
-      )}
-
-      {/* Modal de Cadastro Direto de Revendedora (Admin e Superadmin) */}
-      {isAdmin && (
-        <ResellerDirectCreateModal
-          open={isDirectCreateModalOpen}
-          onOpenChange={setIsDirectCreateModalOpen}
-          onSuccess={async (newResellerId) => {
-            await loadInitial()
-            toast.success('Revendedora cadastrada com sucesso e pronta para uso!')
-            if (newResellerId) {
-              try {
-                const created = await resellerService.getResellerById(newResellerId)
-                if (created) {
-                  handleOpenResellerProfile(created)
-                }
-              } catch {
-                /* se falhar ao abrir direto, lista já estará atualizada */
-              }
-            }
-          }}
-        />
       )}
 
       {/* MODAL: TERMO DE RECEBIMENTO DE MALETA (prévia A4 + impressão) */}

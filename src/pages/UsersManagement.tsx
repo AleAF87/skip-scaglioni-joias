@@ -1,6 +1,9 @@
 import React, { useState, useEffect } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import pb from '@/lib/pocketbase/client'
 import { AppUser } from '@/types'
+import { resellerService } from '@/services/resellerService'
+import { getBackendErrorMessage } from '@/lib/backendErrors'
 import { formatDate } from '@/lib/formatters'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -21,11 +24,14 @@ import { UserEditModal } from '@/components/users/UserEditModal'
 
 export default function UsersManagement() {
   const { user: currentUser, isAdmin, isSuperAdmin } = useAuth()
+  const [searchParams] = useSearchParams()
   const [users, setUsers] = useState<AppUser[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState('')
-  const [roleFilter, setRoleFilter] = useState('')
+  // v0.0.369: aceita filtros via query string (ex.: /usuarios?status=pending&role=reseller,
+  // usado pelo card de solicitações pendentes da página /revendedoras).
+  const [statusFilter, setStatusFilter] = useState(() => searchParams.get('status') || '')
+  const [roleFilter, setRoleFilter] = useState(() => searchParams.get('role') || '')
 
   // Create user modal
   const [createModalOpen, setCreateModalOpen] = useState(false)
@@ -66,6 +72,52 @@ export default function UsersManagement() {
     }
   }
 
+  // Mapa de status do usuário → status do registro vinculado na coleção resellers
+  // (v0.0.369: a aprovação em /usuarios agora propaga para a revendedora).
+  const mapUserStatusToReseller = (newStatus: 'active' | 'rejected' | 'disabled') => newStatus // 'active' | 'rejected' | 'disabled' existem com o mesmo nome nos dois lados
+
+  const syncResellerRecord = async (
+    targetUser: AppUser,
+    newStatus: 'active' | 'rejected' | 'disabled',
+  ) => {
+    if (targetUser.role !== 'reseller') return
+    try {
+      const existing = await resellerService.getResellerByUserId(targetUser.id).catch(() => null)
+
+      if (existing) {
+        await resellerService.updateReseller(existing.id, {
+          status: mapUserStatusToReseller(newStatus),
+        })
+      } else if (newStatus === 'active') {
+        // Tentativa parcial: o usuário foi aprovado mas o registro da revendedora
+        // nunca chegou a ser criado — cria agora com os dados do cadastro do usuário.
+        await pb.collection('resellers').create({
+          user: targetUser.id,
+          name: targetUser.name || targetUser.email,
+          email: targetUser.email,
+          phone: targetUser.phone || '',
+          document: targetUser.document || '',
+          city: targetUser.city || '',
+          state: targetUser.state || '',
+          birth_date: targetUser.birth_date || '',
+          address_street: targetUser.address_street || '',
+          address_number: targetUser.address_number || '',
+          address_complement: targetUser.address_complement || '',
+          address_neighborhood: targetUser.address_neighborhood || '',
+          address_zip: targetUser.address_zip || '',
+          status: 'active',
+          commission_rate: 30,
+        })
+      }
+    } catch (err: any) {
+      console.error('Erro ao sincronizar registro da revendedora:', err)
+      toast.error(
+        'O status do usuário foi atualizado, mas houve falha ao sincronizar a revendedora: ' +
+          (getBackendErrorMessage(err) || err?.message || ''),
+      )
+    }
+  }
+
   const handleUpdateStatus = async (
     userId: string,
     newStatus: 'active' | 'rejected' | 'disabled',
@@ -79,6 +131,10 @@ export default function UsersManagement() {
 
     try {
       await pb.collection('users').update(userId, { status: newStatus })
+      const target = users.find((u) => u.id === userId)
+      if (target) {
+        await syncResellerRecord(target, newStatus)
+      }
       toast.success(`Usuário "${name}" agora está ${newStatus === 'active' ? 'ativo' : newStatus}!`)
       loadUsers()
     } catch (err: any) {
