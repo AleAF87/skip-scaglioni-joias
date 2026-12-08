@@ -26,49 +26,63 @@ routerAdd(
       let totalQuantity = 0
       let totalItems = 0
 
-      // In PocketBase JSVM, findRecordsByFilter(collection, filter, sort, limit, offset)
-      const records = $app.findRecordsByFilter('products', filter, '', 10000, 0)
-      totalItems = records.length
+      // Os registros são lidos em páginas de 1000 (só uma página em memória por vez),
+      // na mesma ordem padrão (sem sort) da consulta original, para manter os mesmos totais.
+      const PAGE_SIZE = 1000
 
       // Mapa de quantidades em poder das revendedoras (reseller_stock_items)
       const resellerMap = {}
       try {
-        const resellerItems = $app.findRecordsByFilter(
-          'reseller_stock_items',
-          'quantity > 0',
-          '',
-          10000,
-          0,
-        )
-        for (let r = 0; r < resellerItems.length; r++) {
-          const rRec = resellerItems[r]
-          const pId = rRec.getString('product')
-          const rQty = rRec.getInt('quantity') || 0
-          if (pId) {
-            resellerMap[pId] = (resellerMap[pId] || 0) + rQty
+        let rOffset = 0
+        while (true) {
+          const resellerPage = $app.findRecordsByFilter(
+            'reseller_stock_items',
+            'quantity > 0',
+            'id',
+            PAGE_SIZE,
+            rOffset,
+          )
+          for (let r = 0; r < resellerPage.length; r++) {
+            const rRec = resellerPage[r]
+            const pId = rRec.getString('product')
+            const rQty = rRec.getInt('quantity') || 0
+            if (pId) {
+              resellerMap[pId] = (resellerMap[pId] || 0) + rQty
+            }
           }
+          if (resellerPage.length < PAGE_SIZE) {
+            break
+          }
+          rOffset += PAGE_SIZE
         }
       } catch (eReseller) {
         console.log('Erro ao ler reseller_stock_items para totais:', eReseller.message)
       }
 
-      for (let i = 0; i < records.length; i++) {
-        const rec = records[i]
-        const recId = rec.id
-        // ESTOQUE ÚNICO: quantity é o único saldo físico real (já inclui o que está
-        // em posse das revendedoras). qtde_loja_virtual é apenas interruptor 1/0.
-        const qtyGeral = rec.getInt('quantity') || 0
-        const qtyReseller = resellerMap[recId] || 0
-        const totalProductQty = qtyGeral
+      let offset = 0
+      while (true) {
+        const records = $app.findRecordsByFilter('products', filter, '', PAGE_SIZE, offset)
+        for (let i = 0; i < records.length; i++) {
+          const rec = records[i]
+          totalItems++
+          // ESTOQUE ÚNICO: quantity é o único saldo físico real (já inclui o que está
+          // em posse das revendedoras). qtde_loja_virtual é apenas interruptor 1/0.
+          const qtyGeral = rec.getInt('quantity') || 0
+          const totalProductQty = qtyGeral
 
-        const invested = rec.getFloat('invested_value') || 0
-        const selling = rec.getFloat('selling_price') || 0
+          const invested = rec.getFloat('invested_value') || 0
+          const selling = rec.getFloat('selling_price') || 0
 
-        totalQuantity += totalProductQty
-        totalInvestedUnit += invested
-        totalSellingUnit += selling
-        totalInvestedStock += invested * totalProductQty
-        totalSellingStock += selling * totalProductQty
+          totalQuantity += totalProductQty
+          totalInvestedUnit += invested
+          totalSellingUnit += selling
+          totalInvestedStock += invested * totalProductQty
+          totalSellingStock += selling * totalProductQty
+        }
+        if (records.length < PAGE_SIZE) {
+          break
+        }
+        offset += PAGE_SIZE
       }
 
       const totalInvested = totalInvestedStock > 0 ? totalInvestedStock : totalInvestedUnit
