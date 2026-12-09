@@ -473,22 +473,29 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
                             style={{ width: '1mm' }}
                           />
 
-                          {/* Lado B (28mm) — MESMO layout do lado A; conteúdo 1mm
-                              à esquerda (padding esquerdo menor), aproximando a
-                              arte do picote/lado A */}
+                          {/* Lado B (28mm) — MESMO layout do lado A. Antes (v0.0.373)
+                              a arte começava em 0,5mm e terminava em 26,5mm. Agora
+                              começa em -0,5mm (1mm mais à esquerda, sobre o picote
+                              não impresso) e termina em 25,5mm (+1mm de margem à
+                              direita), mantendo os 26mm de largura da arte. */}
                           <div
-                            className="h-full min-w-0 overflow-hidden flex flex-col justify-center"
-                            style={{ width: '28mm', padding: '1.5mm 1.5mm 1.5mm 0.5mm' }}
+                            className="h-full min-w-0 flex flex-col justify-center"
+                            style={{ width: '28mm', padding: '1.5mm 2.5mm 1.5mm 0mm' }}
                           >
-                            <Ebf23LabelArt
-                              barcodeValue={cell.barcodeValue}
-                              code={cell.code}
-                              fullName={cell.fullName}
-                              price={cell.price}
-                              showCode={showCode}
-                              showFullName={showFullName}
-                              showSellingPrice={showSellingPrice}
-                            />
+                            <div
+                              className="h-full overflow-hidden flex flex-col justify-center"
+                              style={{ width: '26mm', marginLeft: '-0.5mm' }}
+                            >
+                              <Ebf23LabelArt
+                                barcodeValue={cell.barcodeValue}
+                                code={cell.code}
+                                fullName={cell.fullName}
+                                price={cell.price}
+                                showCode={showCode}
+                                showFullName={showFullName}
+                                showSellingPrice={showSellingPrice}
+                              />
+                            </div>
                           </div>
 
                           {/* Rabicho (25mm) — SEM arte, não imprime nada */}

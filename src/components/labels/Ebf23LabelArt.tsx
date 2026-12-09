@@ -55,11 +55,11 @@ export const Ebf23LabelArt: React.FC<Ebf23LabelArtProps> = ({
         </div>
       )}
 
-      {/* 2. Código de barras — mais baixinho (3.2mm) para caber com o nome acima */}
+      {/* 2. Código de barras — 3mm de altura para dar espaço ao nome acima */}
       {hasBarcode && (
         <div
           className="w-full"
-          style={{ height: '3.2mm', marginTop: showFullName && nameText !== '' ? '0.4mm' : 0 }}
+          style={{ height: '3mm', marginTop: showFullName && nameText !== '' ? '0.4mm' : 0 }}
         >
           <BarcodeSvg value={barcodeValue} showText={false} height={28} />
         </div>
