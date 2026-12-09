@@ -79,30 +79,32 @@ export const LABEL_TEMPLATES: Record<string, LabelTemplateModel> = {
     id: 'EBF23',
     label: 'A4 — Singularis EBF23 — Etiqueta para anel — 40 etiquetas por folha',
     description:
-      '2 colunas × 20 linhas | 80,0 × 10,0 mm (duas abas de 27mm + picote + haste de 25mm)',
+      '2 colunas × 20 linhas | 82,0 × 10,0 mm (aba A 29mm + picote + aba B 28mm + rabicho 25mm sem arte)',
     sheetType: 'Carta',
-    // v0.0.371: gabarito RE-MEDIDO pelo usuário na folha física (Carta
+    // v0.0.372: gabarito RE-MEDIDO pelo usuário na folha física (Carta
     // 215,9 × 279,4 mm). Grade 2 colunas × 20 linhas = 40 etiquetas de
-    // 80 × 10 mm.
+    // 82 × 10 mm.
     // Vertical: margem superior 14mm; passo 12,684mm (etiqueta 10mm + vão
     // 2,684mm). Inícios das linhas: 14,00 / 26,68 / 39,37 / 52,05 / 64,74 /
     // 77,42 / 90,11 / 102,79 / 115,47 / 128,16 / 140,84 / 153,53 / 166,21 /
     // 178,89 / 191,58 / 204,26 / 216,95 / 229,63 / 242,32 / 255,00. A margem
     // inferior (~14,4mm) é CONSEQUÊNCIA, não parâmetro
     // (14 + 200 + 19×2,684 = 264,996 → sobra 14,404mm nos 279,4mm da Carta).
-    // Horizontal: margem esquerda 25mm; passo 82mm (2ª coluna começa em
-    // 107mm); a sobra de ~3,9mm fica na margem direita (25 + 160 + 2 = 187 →
-    // direita 28,9mm nos 215,9mm da Carta).
+    // Horizontal (v0.0.372, validado na folha física): margem esquerda 25mm;
+    // etiqueta de 82mm (lado A 29mm | picote | lado B 28mm | rabicho 25mm sem
+    // arte); passo horizontal 84mm — coluna 1 vai de 25 a 107mm e a coluna 2
+    // de 109 a 191mm; a margem direita resultante (~24,9mm) é CONSEQUÊNCIA
+    // (25 + 82 + 2 + 82 = 191 → sobra 24,9mm nos 215,9mm da Carta).
     sheetWidthMm: 215.9,
     sheetHeightMm: 279.4,
     labelsPerSheet: 40,
     columns: 2,
     rows: 20,
-    labelWidthMm: 80.0,
+    labelWidthMm: 82.0,
     labelHeightMm: 10.0,
     marginTopMm: 14.0,
     marginLeftMm: 25.0,
-    gapHorizontalMm: 2.0, // passo horizontal 82mm — 2ª coluna em 107mm
+    gapHorizontalMm: 2.0, // passo horizontal 84mm — coluna 1: 25→107, coluna 2: 109→191
     gapVerticalMm: 2.684, // passo vertical 12,684mm (etiqueta 10mm + vão)
     isJewelryTag: true,
   },

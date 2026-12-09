@@ -3,9 +3,10 @@ import { BarcodeSvg } from '@/components/BarcodeSvg'
 import { formatCurrency } from '@/lib/formatters'
 
 /**
- * Arte da etiqueta Singularis EBF23 (v0.0.371, 80 × 10 mm) — LADOS IGUAIS:
- * este MESMO componente renderiza os dois lados da etiqueta, cada um dentro
- * de uma caixa com margem interna de 1,5 mm (aplicada pelo pai).
+ * Arte da etiqueta Singularis EBF23 (v0.0.372, célula de 82 mm) — LADOS
+ * IGUAIS: este MESMO componente renderiza os dois lados (A 29mm e B 28mm,
+ * mais o rabicho de 25mm que fica SEM arte, aplicados pelo pai), cada um
+ * dentro de uma caixa com margem interna de 1,5 mm (aplicada pelo pai).
  *
  * Layout de cima para baixo:
  *  1. Código de barras (sempre que houver código)

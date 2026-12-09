@@ -290,7 +290,8 @@ export default function LabelGenerationPage() {
         productId: p.id,
         code: p.code || barcodeValue,
         barcodeValue,
-        skuEcommerce: p.sku_novo || '',
+        // v0.0.372: a fila não carrega mais SKU — nenhuma etiqueta exibe SKU
+        // (o layout padrão mostra o código numérico em negrito/grande).
         description: p.description || '',
         fullName: getProductFullName(p),
         price: p.selling_price || 0,

@@ -15,7 +15,6 @@ export interface PrintQueueItem {
   productId?: string
   code: string
   barcodeValue: string
-  skuEcommerce?: string
   description: string
   fullName: string
   price: number
@@ -97,7 +96,6 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
     type: 'empty' | 'product'
     code: string
     barcodeValue: string
-    skuEcommerce: string
     description: string
     fullName: string
     price: number
@@ -114,7 +112,6 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
           type: 'empty',
           code: `L${row}·C${col}`,
           barcodeValue: '',
-          skuEcommerce: '',
           description: `Calibração — posição ${position}`,
           fullName: '',
           price: 0,
@@ -141,7 +138,6 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
           type: item.type,
           code: item.code,
           barcodeValue: item.barcodeValue,
-          skuEcommerce: item.skuEcommerce || '',
           description: item.description,
           fullName: item.fullName,
           price: item.price,
@@ -164,7 +160,6 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
         type: 'empty',
         code: '',
         barcodeValue: '',
-        skuEcommerce: '',
         description: '',
         fullName: '',
         price: 0,
@@ -182,7 +177,6 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
         type: 'empty',
         code: '',
         barcodeValue: '',
-        skuEcommerce: '',
         description: '',
         fullName: '',
         price: 0,
@@ -201,15 +195,16 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
   // usuário contra a folha real): sup 13 / inf 14 / esq 8 / dir 8.
   // Horizontal: 8 + (7×26) + (6×2) + 8 = 210mm ✓
   // Vertical:   13 + (18×15) + 14 = 297mm ✓ (0mm entre linhas)
-  // EBF23 v0.0.371 (folha CARTA 215,9 × 279,4mm — NÃO é A4), gabarito
-  // re-medido na folha física: sup 14 / esq 25 / dir 3,9 (sobra) / inf ~14,4
-  // (consequência); gap vertical 2,684 (passo 12,684mm) e gap horizontal 2
-  // (passo 82mm — 2ª coluna em 107mm).
-  //   Horizontal: 25 + (2×80) + 2 + 3,9 = 215,9mm ✓ (Carta)
+  // EBF23 v0.0.372 (folha CARTA 215,9 × 279,4mm — NÃO é A4), horizontal
+  // RE-MEDIDO na folha física: sup 14 / esq 25 / dir ~24,9 (consequência) /
+  // inf ~14,4 (consequência); etiqueta de 82mm (aba A 29 | picote | aba B 28 |
+  // rabicho 25 sem arte), gap vertical 2,684 (passo 12,684mm) e gap
+  // horizontal 2 (passo 84mm — coluna 1: 25→107mm, coluna 2: 109→191mm).
+  //   Horizontal: 25 + (2×82) + 2 + 24,9 = 215,9mm ✓ (Carta)
   //   Vertical:   14 + (20×10) + (19×2,684) + 14,4 ≈ 279,4mm ✓ (Carta)
   const pageMarginTop = isA4349 ? 13 : effectiveMarginTop
   const pageMarginLeft = isA4349 ? 8 : effectiveMarginLeft
-  const pageMarginRight = isA4349 ? 8 : isEBF23 ? 3.9 : effectiveMarginLeft
+  const pageMarginRight = isA4349 ? 8 : isEBF23 ? 24.9 : effectiveMarginLeft
   const pageMarginBottom = isA4349 ? 14 : isEBF23 ? 14.404 : effectiveMarginTop
   const effectiveGapX = template.gapHorizontalMm + (manualOffsets.gapHorizontal || 0)
   const effectiveGapY = template.gapVerticalMm + (manualOffsets.gapVertical || 0)
@@ -229,8 +224,9 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
   // textos são fluidos, width 100% da área útil) encolhe proporcionalmente
   // com o padding maior. Antes (v0.0.241 a v0.0.245): 1mm em todos os lados.
   // Backup em src/types/labels.backup.ts. Demais gabaritos mantêm o padding.
-  // EBF23: a célula NÃO tem padding — cada aba impressa cuida da própria
-  // margem interna de 1mm (arte de 25×8mm dentro de cada aba de 27mm).
+  // EBF23 (v0.0.372, célula de 82mm): a célula NÃO tem padding — lado A,
+  // picote e lado B cuidam das próprias margens internas de 1,5mm; o rabicho
+  // de 25mm não imprime NADA (só ocupa o espaço de largura fixa).
   const labelInnerPadding = isA4349
     ? '1mm 2.5mm 1mm 1mm'
     : template.isJewelryTag
@@ -431,7 +427,7 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
                             +
                           </div>
                           <div className="w-full flex justify-end px-[1mm] text-[6px] font-mono leading-none text-gray-500">
-                            <span className="print:hidden">80 × 10 mm</span>
+                            <span className="print:hidden">82 × 10 mm</span>
                           </div>
                         </div>
                       ) : isEmpty ? (
@@ -441,18 +437,21 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
                           </span>
                         </div>
                       ) : template.isJewelryTag ? (
-                        /* Arte EBF23 v0.0.371 (80×10mm) — LADOS IGUAIS: os dois
-                           lados da etiqueta recebem o MESMO layout, cada um com
-                           margem interna de 1,5mm. Em cima o código de barras;
-                           embaixo o nome (categorias + descrição); na linha de
-                           baixo, à esquerda o código numérico (NÃO o SKU) e à
-                           direita o valor. Cada elemento só aparece se o usuário
-                           o marcou nas opções de impressão. */
+                        /* Arte EBF23 v0.0.372 (82×10mm) — medida na folha física:
+                           lado A 29mm | picote | lado B 28mm | rabicho 25mm SEM
+                           arte. LADOS IGUAIS: A e B recebem o MESMO layout
+                           (Ebf23LabelArt), cada um com margem interna de 1,5mm.
+                           Em cima o código de barras; embaixo o nome (categorias
+                           + descrição); na linha de baixo, à esquerda o código
+                           numérico (NÃO o SKU) e à direita o valor. Cada elemento
+                           só aparece se o usuário o marcou nas opções de
+                           impressão. O picote NÃO imprime nada (linha só na tela);
+                           o rabicho fica totalmente em branco. */
                         <div className="w-full h-full flex items-stretch font-sans text-black">
-                          {/* Lado esquerdo */}
+                          {/* Lado A (29mm) */}
                           <div
-                            className="h-full min-w-0 flex-1 flex flex-col justify-center overflow-hidden"
-                            style={{ padding: '1.5mm' }}
+                            className="h-full min-w-0 overflow-hidden flex flex-col justify-center"
+                            style={{ width: '29mm', padding: '1.5mm' }}
                           >
                             <Ebf23LabelArt
                               barcodeValue={cell.barcodeValue}
@@ -466,19 +465,18 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
                           </div>
 
                           {/* Picote (linha pontilhada vertical) — guia de dobra:
-                               visível na tela, oculto na folha impressa (o espaço
-                               de 1mm permanece, para o lado direito não mudar de
-                               posição) */}
+                               visível na tela, SEM impressão (o espaço de 1mm
+                               permanece para o lado B não mudar de posição). */}
                           <div
                             aria-hidden="true"
                             className="h-full shrink-0 border-l border-dotted border-gray-600 print:border-l-0"
                             style={{ width: '1mm' }}
                           />
 
-                          {/* Lado direito — MESMO layout do lado esquerdo */}
+                          {/* Lado B (28mm) — MESMO layout do lado A */}
                           <div
-                            className="h-full min-w-0 flex-1 flex flex-col justify-center overflow-hidden"
-                            style={{ padding: '1.5mm' }}
+                            className="h-full min-w-0 overflow-hidden flex flex-col justify-center"
+                            style={{ width: '28mm', padding: '1.5mm' }}
                           >
                             <Ebf23LabelArt
                               barcodeValue={cell.barcodeValue}
@@ -490,6 +488,13 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
                               showSellingPrice={showSellingPrice}
                             />
                           </div>
+
+                          {/* Rabicho (25mm) — SEM arte, não imprime nada */}
+                          <div
+                            aria-hidden="true"
+                            className="h-full shrink-0"
+                            style={{ width: '25mm' }}
+                          />
                         </div>
                       ) : (
                         /* Layout padrão (6187, A4349, A4351) */
@@ -514,11 +519,13 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
                             )}
                           </div>
 
-                          {/* Linha inferior: SKU E-commerce + Preço opcional */}
+                          {/* Linha inferior: código numérico (NÃO o SKU, v0.0.372)
+                              + Preço opcional. O código entra em negrito e grande,
+                              exatamente onde a SKU E-commerce aparecia antes. */}
                           <div className="w-full flex items-center justify-between px-0.5 text-[7px] font-semibold mt-[0.2mm]">
-                            {cell.skuEcommerce ? (
-                              <span className="font-mono font-medium text-[6px] text-gray-600 tracking-tight">
-                                SKU {cell.skuEcommerce}
+                            {cell.code ? (
+                              <span className="font-mono font-bold text-[8px] text-black tracking-tight">
+                                {cell.code}
                               </span>
                             ) : (
                               <span />
@@ -631,8 +638,8 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
              folha real: sup 13 / inf 14 / esq 8 / dir 8.
              Horizontal: 8 + (7×26) + (6×2) + 8 = 210mm.
              Vertical: 13 + (18×15) + 14 = 297mm (0mm entre linhas).
-             EBF23 v0.0.371 (Carta): sup 14 / esq 25 / dir 3,9 (sobra) /
-             inf ~14,4 (consequência do passo 12,684mm). */
+             EBF23 v0.0.372 (Carta): sup 14 / esq 25 / dir ~24,9 (consequência)
+             / inf ~14,4 (consequência do passo 12,684mm). */
           margin: ${pageMarginTop}mm ${pageMarginRight}mm ${pageMarginBottom}mm ${pageMarginLeft}mm !important;
         }
       }
