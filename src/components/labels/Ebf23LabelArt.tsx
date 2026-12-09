@@ -3,14 +3,14 @@ import { BarcodeSvg } from '@/components/BarcodeSvg'
 import { formatCurrency } from '@/lib/formatters'
 
 /**
- * Arte da etiqueta Singularis EBF23 (v0.0.372, célula de 82 mm) — LADOS
+ * Arte da etiqueta Singularis EBF23 (v0.0.373, célula de 82 mm) — LADOS
  * IGUAIS: este MESMO componente renderiza os dois lados (A 29mm e B 28mm,
  * mais o rabicho de 25mm que fica SEM arte, aplicados pelo pai), cada um
  * dentro de uma caixa com margem interna de 1,5 mm (aplicada pelo pai).
  *
  * Layout de cima para baixo:
- *  1. Código de barras (sempre que houver código)
- *  2. Nome (categorias + descrição)            — se showFullName
+ *  1. Nome (categorias + descrição)            — se showFullName
+ *  2. Código de barras (sempre que houver código), mais baixinho
  *  3. Código numérico (NÃO o SKU) à esquerda   — se showCode
  *     Valor (preço de venda) à direita         — se showSellingPrice
  *
@@ -45,30 +45,35 @@ export const Ebf23LabelArt: React.FC<Ebf23LabelArtProps> = ({
 
   return (
     <div className="w-full h-full flex flex-col justify-center overflow-hidden leading-none text-black">
-      {/* 1. Código de barras */}
-      {hasBarcode && (
-        <div className="w-full" style={{ height: '4.2mm' }}>
-          <BarcodeSvg value={barcodeValue} showText={false} height={36} />
-        </div>
-      )}
-
-      {/* 2. Nome (categorias + descrição) */}
+      {/* 1. Nome (categorias + descrição) — em cima do código de barras */}
       {showFullName && nameText !== '' && (
         <div
           className="w-full overflow-hidden whitespace-nowrap text-black font-medium"
-          style={{ fontSize: '1.6mm', lineHeight: 1.25, marginTop: hasBarcode ? '0.4mm' : 0 }}
+          style={{ fontSize: '1.6mm', lineHeight: 1.25 }}
         >
           {nameText}
         </div>
       )}
 
-      {/* 3. Linha de baixo: código numérico à esquerda, valor à direita */}
+      {/* 2. Código de barras — mais baixinho (3.2mm) para caber com o nome acima */}
+      {hasBarcode && (
+        <div
+          className="w-full"
+          style={{ height: '3.2mm', marginTop: showFullName && nameText !== '' ? '0.4mm' : 0 }}
+        >
+          <BarcodeSvg value={barcodeValue} showText={false} height={28} />
+        </div>
+      )}
+
+      {/* 3. Linha de baixo: código numérico à esquerda (fonte maior), valor à direita */}
       {showBottomLine && (
         <div
           className="w-full flex items-center justify-between overflow-hidden"
           style={{ fontSize: '1.6mm', lineHeight: 1.25, marginTop: '0.3mm' }}
         >
-          <span className="font-mono font-bold whitespace-nowrap">{codeText}</span>
+          <span className="font-mono font-bold whitespace-nowrap" style={{ fontSize: '2mm' }}>
+            {codeText}
+          </span>
           {showSellingPrice && hasPrice && (
             <span className="font-semibold whitespace-nowrap">{formatCurrency(priceNumber)}</span>
           )}

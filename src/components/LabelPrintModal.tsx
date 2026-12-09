@@ -473,10 +473,12 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
                             style={{ width: '1mm' }}
                           />
 
-                          {/* Lado B (28mm) — MESMO layout do lado A */}
+                          {/* Lado B (28mm) — MESMO layout do lado A; conteúdo 1mm
+                              à esquerda (padding esquerdo menor), aproximando a
+                              arte do picote/lado A */}
                           <div
                             className="h-full min-w-0 overflow-hidden flex flex-col justify-center"
-                            style={{ width: '28mm', padding: '1.5mm' }}
+                            style={{ width: '28mm', padding: '1.5mm 1.5mm 1.5mm 0.5mm' }}
                           >
                             <Ebf23LabelArt
                               barcodeValue={cell.barcodeValue}
