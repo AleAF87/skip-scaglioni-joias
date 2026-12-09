@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { LabelTemplateModel } from '@/types/labels'
 import { LabelContentOptions } from '@/types/labelContent'
+import { Ebf23LabelArt } from '@/components/labels/Ebf23LabelArt'
 import { BarcodeSvg } from '@/components/BarcodeSvg'
 import { formatCurrency } from '@/lib/formatters'
 
@@ -192,10 +193,6 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
   }
 
   // Medidas reais em mm aplicadas às variáveis CSS.
-  // v0.0.273: os manualOffsets (Ajustes avançados de impressão) agora são
-  // aplicados a TODOS os gabaritos — inclusive a EBF23 — na PRÉVIA e na
-  // IMPRESSÃO (@page + gaps da grade). Antes, a EBF23 ignorava os offsets
-  // (usava as constantes fixas 15,5/24,5/2,73/4,9) e a tela nunca os entregava.
   const effectiveMarginTop = template.marginTopMm + (manualOffsets.marginTop || 0)
   const effectiveMarginLeft = template.marginLeftMm + (manualOffsets.marginLeft || 0)
   const isA4349 = template.id === 'A4349'
@@ -204,20 +201,23 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
   // usuário contra a folha real): sup 13 / inf 14 / esq 8 / dir 8.
   // Horizontal: 8 + (7×26) + (6×2) + 8 = 210mm ✓
   // Vertical:   13 + (18×15) + 14 = 297mm ✓ (0mm entre linhas)
-  // EBF23 (folha CARTA 215,9 × 279,4mm — NÃO é A4): v0.0.290 recalibrou a
-  // vertical — base sup 12,5 / esq 24,5 / dir 25,5 / inf 9,5; gap 3,02
-  // (passo ~13,02mm). Offsets de calibração salvos sobre a base antiga são
-  // descartados via versionamento da chave (LabelCalibrationSettings).
-  //   Horizontal: 24,5 + (2×80) + 4,9 + 25,5 = 214,9mm (cabe nos 215,9mm da Carta)
-  //   Vertical:   12,5 + 200 + 57,38 + 9,5 ≈ 279,38mm (cabe na Carta, 279,4mm úteis)
+  // EBF23 v0.0.371 (folha CARTA 215,9 × 279,4mm — NÃO é A4), gabarito
+  // re-medido na folha física: sup 14 / esq 25 / dir 3,9 (sobra) / inf ~14,4
+  // (consequência); gap vertical 2,684 (passo 12,684mm) e gap horizontal 2
+  // (passo 82mm — 2ª coluna em 107mm).
+  //   Horizontal: 25 + (2×80) + 2 + 3,9 = 215,9mm ✓ (Carta)
+  //   Vertical:   14 + (20×10) + (19×2,684) + 14,4 ≈ 279,4mm ✓ (Carta)
   const pageMarginTop = isA4349 ? 13 : effectiveMarginTop
   const pageMarginLeft = isA4349 ? 8 : effectiveMarginLeft
-  const pageMarginRight = isA4349 ? 8 : isEBF23 ? 25.5 : effectiveMarginLeft
-  // v0.0.290: margem inferior da EBF23 11,5 → 9,5mm (−2mm, pedido do usuário);
-  // as margens esquerda (24,5) e direita (25,5) ficam intocadas.
-  const pageMarginBottom = isA4349 ? 14 : isEBF23 ? 9.5 : effectiveMarginTop
+  const pageMarginRight = isA4349 ? 8 : isEBF23 ? 3.9 : effectiveMarginLeft
+  const pageMarginBottom = isA4349 ? 14 : isEBF23 ? 14.404 : effectiveMarginTop
   const effectiveGapX = template.gapHorizontalMm + (manualOffsets.gapHorizontal || 0)
   const effectiveGapY = template.gapVerticalMm + (manualOffsets.gapVertical || 0)
+  // EBF23: página Carta fixa, independente do papel que o usuário escolher —
+  // o @page declara `size letter`, então o diálogo de impressão abre já
+  // configurado (cabeçalho/rodapé e escala do navegador respeitam o papel).
+  const isLetterPage = isEBF23 || template.sheetType === 'Carta'
+  const pageSizeCss = isLetterPage ? 'letter' : 'A4'
   // Gap horizontal impresso = gap do gabarito (2mm) para a A4349: a grade
   // impressa fecha exatamente em 190mm (7×26 + 6×2) dentro dos 194mm úteis
   // (210 − 8 − 8). Sem mais compensação de +0,5mm.
@@ -255,10 +255,9 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
         <>
           {' '}
           <strong className="text-[#E5C378]">
-            ATENÇÃO EBF23: a folha física é CARTA (215,9 × 279,4 mm) — NA IMPRESSORA, troque o tipo
-            de papel para &quot;Carta/Letter&quot; (NÃO use A4) e, na janela de impressão, use Carta
-            com margens &quot;Padrão&quot;, escala 100%, sem &quot;Ajustar à página&quot; e sem
-            &quot;Reduzir páginas grandes&quot;.
+            EBF23: o papel CARTA (215,9 × 279,4 mm) já vem selecionado automaticamente na janela de
+            impressão — mantenha margens &quot;Padrão&quot;, escala 100%, sem &quot;Ajustar à
+            página&quot; e sem &quot;Reduzir páginas grandes&quot;.
           </strong>
         </>
       )}
@@ -442,66 +441,55 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
                           </span>
                         </div>
                       ) : template.isJewelryTag ? (
-                        /* Arte oficial Singularis EBF23 (80×10mm) conforme gabarito
-                           Tecson/Pimaco: aba esquerda 27mm + picote + aba direita
-                           27mm + haste final 25mm SEM NENHUMA impressão (é a parte
-                           que envolve a peça). Arte interna com 1mm de margem em
-                           todas as direções (25×8mm dentro de cada aba). O picote
-                           (linha pontilhada vertical) aparece na PRÉVIA da tela e
-                           some na IMPRESSÃO (classe print:border-0 — o espaço de
-                           1mm permanece, para a aba direita não mudar de posição). */
+                        /* Arte EBF23 v0.0.371 (80×10mm) — LADOS IGUAIS: os dois
+                           lados da etiqueta recebem o MESMO layout, cada um com
+                           margem interna de 1,5mm. Em cima o código de barras;
+                           embaixo o nome (categorias + descrição); na linha de
+                           baixo, à esquerda o código numérico (NÃO o SKU) e à
+                           direita o valor. Cada elemento só aparece se o usuário
+                           o marcou nas opções de impressão. */
                         <div className="w-full h-full flex items-stretch font-sans text-black">
-                          {/* Aba esquerda (27mm): apenas o código de barras, com 1mm
-                               extra de respiro à direita (sem número/SKU embaixo) */}
+                          {/* Lado esquerdo */}
                           <div
-                            className="h-full flex flex-col items-center justify-center overflow-hidden"
-                            style={{ width: '27mm', padding: '1mm 2mm 1mm 1mm' }}
+                            className="h-full min-w-0 flex-1 flex flex-col justify-center overflow-hidden"
+                            style={{ padding: '1.5mm' }}
                           >
-                            <div className="w-full min-h-0 flex-1 flex items-center justify-center">
-                              <BarcodeSvg
-                                value={cell.barcodeValue}
-                                displayText=""
-                                height={26}
-                                showText={false}
-                              />
-                            </div>
+                            <Ebf23LabelArt
+                              barcodeValue={cell.barcodeValue}
+                              code={cell.code}
+                              fullName={cell.fullName}
+                              price={cell.price}
+                              showCode={showCode}
+                              showFullName={showFullName}
+                              showSellingPrice={showSellingPrice}
+                            />
                           </div>
 
                           {/* Picote (linha pontilhada vertical) — guia de dobra:
-                               visível na tela, oculto na folha impressa */}
+                               visível na tela, oculto na folha impressa (o espaço
+                               de 1mm permanece, para o lado direito não mudar de
+                               posição) */}
                           <div
                             aria-hidden="true"
                             className="h-full shrink-0 border-l border-dotted border-gray-600 print:border-l-0"
                             style={{ width: '1mm' }}
                           />
 
-                          {/* Aba direita (27mm): conteúdo empilhado e ALINHADO À ESQUERDA */}
+                          {/* Lado direito — MESMO layout do lado esquerdo */}
                           <div
-                            className="h-full flex flex-col justify-center items-start text-left overflow-hidden"
-                            style={{ width: '27mm', padding: '1mm' }}
+                            className="h-full min-w-0 flex-1 flex flex-col justify-center overflow-hidden"
+                            style={{ padding: '1.5mm' }}
                           >
-                            {showCode && (
-                              <span className="w-full truncate font-mono font-bold text-[7px] leading-tight">
-                                Cód.: {cell.code}
-                              </span>
-                            )}
-                            {showFullName && (
-                              <span
-                                className="w-full truncate text-[6.5px] text-gray-800 leading-tight"
-                                title={cell.fullName}
-                              >
-                                {cell.fullName}
-                              </span>
-                            )}
-                            {showSellingPrice && cell.price > 0 && (
-                              <span className="font-bold text-[7.5px] text-black leading-tight">
-                                {formatCurrency(cell.price)}
-                              </span>
-                            )}
+                            <Ebf23LabelArt
+                              barcodeValue={cell.barcodeValue}
+                              code={cell.code}
+                              fullName={cell.fullName}
+                              price={cell.price}
+                              showCode={showCode}
+                              showFullName={showFullName}
+                              showSellingPrice={showSellingPrice}
+                            />
                           </div>
-
-                          {/* Haste final (25mm) — SEM NENHUMA impressão */}
-                          <div aria-hidden="true" className="h-full" style={{ width: '25mm' }} />
                         </div>
                       ) : (
                         /* Layout padrão (6187, A4349, A4351) */
@@ -635,14 +623,16 @@ export const LabelPrintModal: React.FC<LabelPrintModalProps> = ({
           ${isA4349 ? `column-gap: ${printGapX}mm !important;` : ''}
         }
       @page {
-          size: ${template.sheetType === 'Carta' ? 'letter' : 'A4'} portrait;
+          /* v0.0.371: papel fixo por gabarito — EBF23/Carta declara size letter
+             e o diálogo de impressão abre JÁ no papel Carta, sem ajuste manual. */
+          size: ${pageSizeCss} portrait;
           /* O navegador aplica estas margens quando a opção de margens fica em
              "Padrão". A4349 v0.0.241, geometria confirmada pelo usuário contra a
              folha real: sup 13 / inf 14 / esq 8 / dir 8.
              Horizontal: 8 + (7×26) + (6×2) + 8 = 210mm.
              Vertical: 13 + (18×15) + 14 = 297mm (0mm entre linhas).
-             EBF23: folha CARTA (não A4) — v0.0.290 base sup 12,5 / inf 9,5
-             (offsets da calibração somados por cima dos valores-base). */
+             EBF23 v0.0.371 (Carta): sup 14 / esq 25 / dir 3,9 (sobra) /
+             inf ~14,4 (consequência do passo 12,684mm). */
           margin: ${pageMarginTop}mm ${pageMarginRight}mm ${pageMarginBottom}mm ${pageMarginLeft}mm !important;
         }
       }

@@ -22,18 +22,7 @@ import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { toast } from '@/hooks/use-toast'
-import {
-  PrintQueueItem,
-  LabelPrintModal,
-  ManualOffsets,
-  ZERO_OFFSETS,
-} from '@/components/LabelPrintModal'
-import {
-  LabelCalibrationSettings,
-  loadCalibration,
-  saveCalibration,
-  clearCalibration,
-} from '@/components/labels/LabelCalibrationSettings'
+import { PrintQueueItem, LabelPrintModal, ZERO_OFFSETS } from '@/components/LabelPrintModal'
 import { LABEL_TEMPLATES, LabelTemplateModel } from '@/types/labels'
 import {
   LabelContentOptions,
@@ -96,6 +85,10 @@ function productCategoryName(p: Product): string {
  *   50 resultados do servidor; colunas: Código, Nome, Categoria, Variação,
  *   Estoque atual, Valor unitário, Data de cadastro e Ação.
  * - Impressão via LabelPrintModal (ordem e geometria de folha intocadas).
+ * - v0.0.371: os "Ajustes avançados de impressão" (calibração manual da EBF23)
+ *   foram REMOVIDOS da página — a base do gabarito é agora a medida na folha
+ *   física. A folha de calibração e os offsets salvos em localStorage
+ *   ("label-print-calibration-*" e as chaves legadas) são apagados na entrada.
  * - v0.0.341: salvamentos em LISTAS (modelo novo) — todo salvamento é UM
  *   registro-retrato da fila inteira (código + quantidade, na ordem de
  *   exibição, sem etiquetas em branco) em label_generation_records:
@@ -131,7 +124,6 @@ export default function LabelGenerationPage() {
     showSellingPrice: true,
   })
   const [printOpen, setPrintOpen] = useState(false)
-  const [calibrationOpen, setCalibrationOpen] = useState(false)
   const [historyEntries, setHistoryEntries] = useState<
     Array<{ id: string; payload: LabelHistoryPayload }>
   >([])
@@ -140,30 +132,6 @@ export default function LabelGenerationPage() {
   // os itens do lote e os pós-carregamento — a base do retrato fiel).
   const queueRef = useRef<PrintQueueItem[]>([])
   queueRef.current = queue
-
-  // ---------- Ajustes avançados de impressão (calibração, EBF23) ----------
-  // Offsets manuais SOMADOS aos valores-base do gabarito (0 = sem ajuste).
-  // Persistidos por navegador/dispositivo via localStorage na chave
-  // "label-print-calibration-<modelo>" (ex.: label-print-calibration-EBF23).
-  const [manualOffsets, setManualOffsets] = useState<ManualOffsets>({ ...ZERO_OFFSETS })
-  const isEBF23 = templateId === 'EBF23'
-
-  // Ao entrar na página ou trocar de gabarito: carrega a calibração salva
-  // neste navegador para o modelo selecionado (ou zeros).
-  useEffect(() => {
-    setManualOffsets(loadCalibration(templateId))
-  }, [templateId])
-
-  const handleSaveCalibration = () => {
-    saveCalibration(templateId, manualOffsets)
-    toast({ title: `Calibração salva neste navegador (${templateId}).` })
-  }
-
-  const handleResetCalibration = () => {
-    clearCalibration(templateId)
-    setManualOffsets({ ...ZERO_OFFSETS })
-    toast({ title: `Calibração restaurada para o padrão (${templateId}).` })
-  }
 
   // ---------- Busca (servidor) ----------
   const [search, setSearch] = useState('')
@@ -214,6 +182,21 @@ export default function LabelGenerationPage() {
   const [batchLoading, setBatchLoading] = useState(false)
 
   const template: LabelTemplateModel = LABEL_TEMPLATES[templateId] || LABEL_TEMPLATES.A4349
+
+  // ---------- Invalidação da calibração local (v0.0.371) ----------
+  // O novo gabarito EBF23 é o medido na folha física: qualquer offset antigo
+  // salvo em localStorage (chave atual label-print-calibration-EBF23-v2 e as
+  // legadas sem sufixo/-v1) seria aplicado POR CIMA da nova base. Removidos
+  // uma vez, na entrada da página.
+  useEffect(() => {
+    try {
+      for (const key of Object.keys(window.localStorage)) {
+        if (key.startsWith('label-print-calibration-')) window.localStorage.removeItem(key)
+      }
+    } catch {
+      /* localStorage indisponível: segue sem calibração */
+    }
+  }, [])
 
   // ---------- Contadores (ETIQUETAS, não itens: soma a quantity) ----------
   const counts = useMemo(() => {
@@ -1092,25 +1075,9 @@ export default function LabelGenerationPage() {
             </div>
           </div>
 
-          {/* Ajustes avançados de impressão (calibração) — só para a EBF23 */}
-          {isEBF23 && (
-            <div className="mt-4 pt-4 border-t border-[#E5DFD5]">
-              <LabelCalibrationSettings
-                templateId={templateId}
-                offsets={manualOffsets}
-                onChange={setManualOffsets}
-                onSave={handleSaveCalibration}
-                onReset={handleResetCalibration}
-                onPrintCalibration={() => setCalibrationOpen(true)}
-                base={{
-                  marginTop: template.marginTopMm,
-                  marginLeft: template.marginLeftMm,
-                  gapVertical: template.gapVerticalMm,
-                  gapHorizontal: template.gapHorizontalMm,
-                }}
-              />
-            </div>
-          )}
+          {/* v0.0.371: "Ajustes avançados de impressão" removidos — a base do
+              gabarito EBF23 é a medida na folha física e a impressão abre em
+              papel Carta sem ajuste manual. */}
         </CardContent>
       </Card>
 
@@ -1358,27 +1325,16 @@ export default function LabelGenerationPage() {
         onApplySelection={handleApplyBatch}
       />
 
-      {/* Prévia de impressão — os offsets da calibração chegam ao modal e
-          valem para a PRÉVIA e para o CSS de impressão (@page + gaps) */}
+      {/* Prévia de impressão — v0.0.371 sem calibração manual: os offsets
+          chegam zerados e a geometria vem só do gabarito (@page + gaps). */}
       <LabelPrintModal
         isOpen={printOpen}
         onClose={() => setPrintOpen(false)}
         template={template}
         items={queue}
         contentOptions={contentOptions}
-        manualOffsets={manualOffsets}
+        manualOffsets={ZERO_OFFSETS}
         onPrinted={handlePrinted}
-      />
-
-      {/* Folha de calibração EBF23 — 40 posições numeradas, sem dados reais */}
-      <LabelPrintModal
-        isOpen={calibrationOpen}
-        onClose={() => setCalibrationOpen(false)}
-        template={template}
-        items={[]}
-        contentOptions={contentOptions}
-        manualOffsets={manualOffsets}
-        calibrationSheet
       />
 
       {/* v0.0.341: salvamento NOMEADO — retrato da fila atual, título obrigatório */}

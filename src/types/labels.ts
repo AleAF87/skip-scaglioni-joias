@@ -81,18 +81,18 @@ export const LABEL_TEMPLATES: Record<string, LabelTemplateModel> = {
     description:
       '2 colunas × 20 linhas | 80,0 × 10,0 mm (duas abas de 27mm + picote + haste de 25mm)',
     sheetType: 'Carta',
-    // Folha Carta 215.9 x 279.4 mm — encaixe confirmado pelo usuário (v0.0.267):
-    // Horizontal: 24,5 + (2×80) + 4,9 + 25,5 = 214,9mm ✓ (margens esq/dir intocadas)
-    // v0.0.290: recalibração vertical (pedido do usuário) — a grade estava
-    // comprimida (primeiras etiquetas muito para baixo, últimas um pouco para
-    // cima). Margem superior 15,5 → 12,5mm (−3mm) e margem inferior 11,5 →
-    // 9,5mm (−2mm, no @page do LabelPrintModal); os 5mm recuperados foram
-    // distribuídos nas 19 folgas entre as 20 linhas: 5/19 ≈ 0,29mm por vão,
-    // gapVertical 2,73 → 3,02mm. Passo entre topos: ~12,73 → ~13,02mm.
-    // Vertical: 12,5 + 200 + (19×3,02 = 57,38) + 9,5 = 279,38mm — cabe nos
-    // 279,4mm úteis da Carta ✓. Offsets de calibração salvos no localStorage
-    // são versionados (LabelCalibrationSettings): offsets antigos, feitos sobre
-    // a base 15,5/2,73, são ignorados para não somar correção dupla.
+    // v0.0.371: gabarito RE-MEDIDO pelo usuário na folha física (Carta
+    // 215,9 × 279,4 mm). Grade 2 colunas × 20 linhas = 40 etiquetas de
+    // 80 × 10 mm.
+    // Vertical: margem superior 14mm; passo 12,684mm (etiqueta 10mm + vão
+    // 2,684mm). Inícios das linhas: 14,00 / 26,68 / 39,37 / 52,05 / 64,74 /
+    // 77,42 / 90,11 / 102,79 / 115,47 / 128,16 / 140,84 / 153,53 / 166,21 /
+    // 178,89 / 191,58 / 204,26 / 216,95 / 229,63 / 242,32 / 255,00. A margem
+    // inferior (~14,4mm) é CONSEQUÊNCIA, não parâmetro
+    // (14 + 200 + 19×2,684 = 264,996 → sobra 14,404mm nos 279,4mm da Carta).
+    // Horizontal: margem esquerda 25mm; passo 82mm (2ª coluna começa em
+    // 107mm); a sobra de ~3,9mm fica na margem direita (25 + 160 + 2 = 187 →
+    // direita 28,9mm nos 215,9mm da Carta).
     sheetWidthMm: 215.9,
     sheetHeightMm: 279.4,
     labelsPerSheet: 40,
@@ -100,10 +100,10 @@ export const LABEL_TEMPLATES: Record<string, LabelTemplateModel> = {
     rows: 20,
     labelWidthMm: 80.0,
     labelHeightMm: 10.0,
-    marginTopMm: 12.5, // v0.0.290: −3mm (era 15,5 na v0.0.269) — sobe a 1ª linha
-    marginLeftMm: 24.5, // v0.0.271: -1mm na margem esquerda (pedido do usuário; era 25,5)
-    gapHorizontalMm: 4.9,
-    gapVerticalMm: 3.02, // v0.0.290: 5mm recuperados ÷ 19 vãos ≈ +0,29mm (era 2,73; passo ~13,02mm)
+    marginTopMm: 14.0,
+    marginLeftMm: 25.0,
+    gapHorizontalMm: 2.0, // passo horizontal 82mm — 2ª coluna em 107mm
+    gapVerticalMm: 2.684, // passo vertical 12,684mm (etiqueta 10mm + vão)
     isJewelryTag: true,
   },
 }
