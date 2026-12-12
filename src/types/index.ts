@@ -359,6 +359,12 @@ export interface ResellerDelivery {
   items: ResellerDeliveryItem[]
   total_items_count: number
   total_value: number
+  // Financeiro do acerto, gravado no fechamento da devolução (v0.0.381):
+  // a maleta só sai da lista quando quitada (balance_due = 0).
+  total_financial_due?: number
+  total_paid?: number
+  balance_due?: number
+  financial_status?: 'open' | 'partial' | 'settled'
   notes?: string
   /** Texto editável do Termo de Recebimento de Maleta (v0.0.291) */
   term_text?: string

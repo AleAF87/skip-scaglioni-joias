@@ -27,7 +27,7 @@ export interface FinancialPendingEntry {
   detail: string
 }
 
-export function useFinancialPendings() {
+export function useFinancialPendings(resellerId?: string) {
   const [entries, setEntries] = useState<FinancialPendingEntry[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [attempt, setAttempt] = useState(0)
@@ -43,8 +43,12 @@ export function useFinancialPendings() {
       .then(([returns, issues, resellers]) => {
         if (cancelled) return
         const nameOf = new Map(resellers.map((r) => [r.id, r.name]))
+        const matchesReseller = (id: string) => !resellerId || id === resellerId
         const acertos: FinancialPendingEntry[] = returns
-          .filter((ret: ResellerReturn) => (ret.balance_due || 0) > 0.009)
+          .filter(
+            (ret: ResellerReturn) =>
+              (ret.balance_due || 0) > 0.009 && matchesReseller(ret.reseller),
+          )
           .map((ret: ResellerReturn) => ({
             key: `acerto-${ret.id}`,
             kind: 'acerto' as const,
@@ -56,7 +60,7 @@ export function useFinancialPendings() {
             detail: `Acerto ${ret.code || ''} · pago ${formatCurrency(ret.total_paid || 0)} de ${formatCurrency(ret.total_financial_due || 0)}`,
           }))
         const issuesPending: FinancialPendingEntry[] = issues
-          .filter((iss: ResellerIssue) => iss.status === 'pending')
+          .filter((iss: ResellerIssue) => iss.status === 'pending' && matchesReseller(iss.reseller))
           .map((iss: ResellerIssue) => ({
             key: `issue-${iss.id}`,
             kind: 'issue' as const,
@@ -79,13 +83,13 @@ export function useFinancialPendings() {
     return () => {
       cancelled = true
     }
-  }, [attempt])
+  }, [attempt, resellerId])
 
   return { entries, isLoading, reload: () => setAttempt((a) => a + 1) }
 }
 
-export function FinancialPendingsList() {
-  const { entries, isLoading, reload } = useFinancialPendings()
+export function FinancialPendingsList({ resellerId }: { resellerId?: string }) {
+  const { entries, isLoading, reload } = useFinancialPendings(resellerId)
 
   return (
     <div className="space-y-4">

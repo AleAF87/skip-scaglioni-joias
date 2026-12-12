@@ -12,6 +12,7 @@ import {
   Trash2,
   PenTool,
   Store,
+  RotateCcw,
 } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
 import { resellerService } from '@/services/resellerService'
@@ -278,13 +279,16 @@ export default function ResellerDeliveriesAndStock() {
     }
   }
 
-  // Entregas realizadas (v0.0.155): SOMENTE entregas com peças ainda em aberto
-  // (aguardando assinatura ou com peças em posse da revendedora). Entrega 100%
-  // devolvida sai desta lista e fica consultável apenas no histórico de
-  // devoluções — mesmo filtro já aplicado em ResellersUnifiedPage.tsx.
+  // Entregas realizadas (v0.0.381): SOMENTE entregas com peças ainda em aberto
+  // (aguardando assinatura ou com peças em posse da revendedora) OU com saldo
+  // financeiro pendente do acerto. A maleta permanece na lista até estar 100%
+  // devolvida E quitada (balance_due = 0) — sai para o histórico apenas então.
   const openDeliveries = useMemo(
     () =>
-      deliveries.filter((del) => !getDeliveryDisplayStatus(del, returnsHistory).isFullyReturned),
+      deliveries.filter((del) => {
+        if ((del.balance_due || 0) > 0.009) return true
+        return !getDeliveryDisplayStatus(del, returnsHistory).isFullyReturned
+      }),
     [deliveries, returnsHistory],
   )
 
@@ -484,12 +488,22 @@ export default function ResellerDeliveriesAndStock() {
                           {del.total_items_count} peças
                         </strong>
                       </div>
-                      <div className="flex justify-between items-center text-[#6B655E]">
-                        <span>Valor Total da Entrega:</span>
-                        <strong className="text-[#7A5C2E] font-bold text-sm">
-                          {formatCurrency(totalDeliveryValue)}
-                        </strong>
-                      </div>
+                      {canManage && (
+                        <div className="flex justify-between items-center text-[#6B655E]">
+                          <span>Valor Total da Entrega:</span>
+                          <strong className="text-[#7A5C2E] font-bold text-sm">
+                            {formatCurrency(totalDeliveryValue)}
+                          </strong>
+                        </div>
+                      )}
+                      {(del.balance_due || 0) > 0.009 && (
+                        <div className="flex justify-between items-center text-[#6B655E]">
+                          <span>Saldo Pendente:</span>
+                          <strong className="text-red-700 font-bold text-sm">
+                            {formatCurrency(del.balance_due)}
+                          </strong>
+                        </div>
+                      )}
                       {del.notes && (
                         <p className="text-[11px] text-[#8C8275] bg-[#FDFBF7] p-2 rounded border border-[#E5DFD5]/60 italic truncate">
                           "{del.notes}"
@@ -508,6 +522,22 @@ export default function ResellerDeliveriesAndStock() {
                     </CardContent>
 
                     <div className="p-3 bg-[#FDFBF7] border-t border-[#E5DFD5] flex items-center justify-between gap-2">
+                      {canManage && (
+                        <Link
+                          to={`/revendedoras/devolucao?reseller=${del.expand?.reseller?.id || del.reseller}`}
+                          className="flex-1"
+                        >
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="w-full text-xs border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8] flex items-center justify-center gap-1"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            Devolução
+                          </Button>
+                        </Link>
+                      )}
+
                       {!isAccepted && (
                         <Button
                           variant="outline"
