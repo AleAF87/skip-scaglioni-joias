@@ -101,6 +101,26 @@ export const resellerStockService = {
     })
   },
 
+  // Registrar quitação posterior (hook) — aceita paid_at opcional (data escolhida)
+  async addSettlementPaymentDated(data: {
+    return_id: string
+    method: 'pix' | 'cash' | 'credit_card' | 'debit_card' | 'bank_transfer' | 'other'
+    amount: number
+    paid_at?: string
+    notes?: string
+  }) {
+    return pb.send<{
+      success: boolean
+      return_id: string
+      total_paid: number
+      balance_due: number
+      financial_status: 'partial' | 'settled'
+    }>('/backend/v1/reseller-stock/settlement-payment', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    })
+  },
+
   // Assinar entrega via hook
   async signDelivery(data: { delivery_id: string; signature_data: string; signer_name?: string }) {
     return pb.send<{

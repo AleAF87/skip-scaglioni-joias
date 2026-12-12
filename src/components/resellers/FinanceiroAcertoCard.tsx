@@ -161,14 +161,7 @@ export function FinanceiroAcertoCard({
           <div className="p-2.5 rounded-lg bg-[#FDFBF7] border border-[#E5DFD5]">
             <span className="text-[#6B655E] block">Devolvido</span>
             <p className="font-bold text-emerald-700 text-sm">
-              {finance.returnedQty} peça(s) ·{' '}
-              {formatCurrency(
-                Math.round((finance.bagTotalValue - finance.soldFullValueOfSales || 0) * 100) /
-                  100 ===
-                  0
-                  ? 0
-                  : (finance.returnedValue ?? 0),
-              )}
+              {finance.returnedQty} peça(s) · {formatCurrency(finance.returnedValue)}
             </p>
           </div>
           <div className="p-2.5 rounded-lg bg-[#FDFBF7] border border-[#E5DFD5]">

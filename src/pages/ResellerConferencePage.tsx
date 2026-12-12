@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   RotateCcw,
@@ -8,16 +8,16 @@ import {
   Package,
   ArrowLeft,
   RefreshCw,
-  Lock,
   Loader2,
 } from 'lucide-react'
 import { toast } from 'sonner'
 
+import { getBackendErrorMessage } from '@/lib/backendErrors'
 import { useAuth } from '@/contexts/AuthContext'
 import { resellerService } from '@/services/resellerService'
 import { resellerStockService } from '@/services/resellerStockService'
 import { productService } from '@/services/productService'
-import { Reseller, ResellerStockItem, ResellerDelivery, Product } from '@/types'
+import { Reseller, ResellerSale, ResellerStockItem, ResellerDelivery, Product } from '@/types'
 import { formatCurrency } from '@/lib/formatters'
 import { getProductFullName } from '@/types/labelContent'
 import { Button } from '@/components/ui/button'
@@ -34,6 +34,8 @@ import { useBarcodeUsbScanner } from '@/hooks/useBarcodeUsbScanner'
 import { playScanFeedback } from '@/lib/scanAudioFeedback'
 import {
   buildBagPriceMap,
+  buildReturnItemsPayload,
+  computeIntactSaleIds,
   rowsFromStock,
   rowsFromSales,
   moveDevolutionRows,
@@ -41,6 +43,7 @@ import {
   computeDevolutionFinance,
   DevolutionRows,
 } from '@/lib/resellerDevolution'
+import { FinanceiroAcertoCard, PaymentEntry } from '@/components/resellers/FinanceiroAcertoCard'
 
 const SCAN_MIN_LENGTH = 3
 
@@ -74,6 +77,9 @@ export default function ResellerConferencePage() {
   // As 4 tabelas: bag (posse) nasce do estoque; vendidas das vendas do PDV;
   // devolvidos e extraviado começam vazias e são populadas por leitura/movimento.
   const [rows, setRows] = useState<DevolutionRows>(EMPTY_ROWS)
+  // Vendas do PDV e maleta de origem usados só no fechamento (refs, sem re-render).
+  const openSalesRef = useRef<ResellerSale[]>([])
+  const deliveryRef = useRef<ResellerDelivery | null>(null)
   const [lastPiece, setLastPiece] = useState<LastPiece | null>(null)
   const [scanInput, setScanInput] = useState('')
   const [scanAlert, setScanAlert] = useState<string | null>(null)
@@ -107,6 +113,7 @@ export default function ResellerConferencePage() {
         setStockItems(stock)
 
         const priceMap = buildBagPriceMap(deliveryList, returnsList)
+        deliveryRef.current = deliveryList[0] || null
         const bag = rowsFromStock(stock, priceMap)
 
         // Vendidas: só vendas CONCLUÍDAS no PDV que ainda não foram acertadas.
@@ -128,6 +135,7 @@ export default function ResellerConferencePage() {
           products.filter((p): p is Product => Boolean(p)).map((p) => [p.id, p]),
         )
         const vendidas = rowsFromSales(openSales, productsById, priceMap)
+        openSalesRef.current = openSales
 
         setRows({ ...EMPTY_ROWS, bag, vendidas })
       })
@@ -302,13 +310,62 @@ export default function ResellerConferencePage() {
     [rows.bag],
   )
   const financeLocked = bagQty > 0
+  const [commissionPct, setCommissionPct] = useState(40)
+  const [isFinalizing, setIsFinalizing] = useState(false)
+
+  // Comissão inicial: a cadastrada da revendedora, quando couber nas opções.
+  useEffect(() => {
+    const rate = reseller?.commission_rate
+    if (rate && [30, 35, 40, 45, 50, 55, 60].includes(rate)) setCommissionPct(rate)
+  }, [reseller])
+
   const finance = useMemo(
-    () =>
-      computeDevolutionFinance(rows, reseller?.commission_rate ?? 40, {
-        value: bagValue,
-        qty: bagQty,
-      }),
-    [rows, reseller, bagValue, bagQty],
+    () => computeDevolutionFinance(rows, commissionPct, { value: bagValue, qty: bagQty }),
+    [rows, commissionPct, bagValue, bagQty],
+  )
+
+  // ---------------------------------------------------------------------
+  // Fechamento: processReturn com comissão + pagamentos da sessão
+  // ---------------------------------------------------------------------
+  const handleFinalize = useCallback(
+    async (payments: PaymentEntry[]) => {
+      if (bagQty > 0) {
+        toast.error('A maleta ainda possui peças pendentes de destinação.')
+        return
+      }
+      if (!resellerId) return
+      setIsFinalizing(true)
+      try {
+        const intactSaleIds = computeIntactSaleIds(rows.vendidas, openSalesRef.current)
+        const res = await resellerStockService.processReturn({
+          reseller_id: resellerId,
+          items: buildReturnItemsPayload(rows, intactSaleIds),
+          commission_rate: commissionPct,
+          sale_ids: intactSaleIds,
+          delivery_id: deliveryRef.current?.id,
+          delivery_code: deliveryRef.current?.code,
+          payments: payments.map((p) => ({
+            method: p.method,
+            amount: p.amount,
+            paid_at: p.paid_at,
+          })),
+        })
+        const pendMsg =
+          res.balance_due > 0.009
+            ? ` Pendência de ${formatCurrency(res.balance_due)} registrada para pagamento.`
+            : ' Acerto totalmente quitado.'
+        toast.success(`Devolução ${res.code} finalizada.${pendMsg}`)
+        setRows(EMPTY_ROWS)
+        setLastPiece(null)
+        setLoadAttempt((attempt) => attempt + 1)
+      } catch (err: unknown) {
+        console.error('Erro ao finalizar devolução:', err)
+        toast.error(getBackendErrorMessage(err))
+      } finally {
+        setIsFinalizing(false)
+      }
+    },
+    [rows, bagQty, resellerId, commissionPct],
   )
 
   // ---------------------------------------------------------------------
@@ -544,62 +601,16 @@ export default function ResellerConferencePage() {
           />
 
           {/* Financeiro: BLOQUEADO enquanto houver peças na maleta */}
-          <Card
-            className={
-              financeLocked ? 'border-[#E5DFD5] bg-[#F5F3EE]' : 'border-[#C6A664] bg-white'
-            }
-          >
-            <CardHeader className="pb-3 border-b border-[#E5DFD5] bg-[#FDFBF7]">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="font-serif text-sm font-bold text-[#2D2A26] flex items-center gap-2">
-                  {financeLocked ? (
-                    <Lock className="h-4 w-4 text-[#8C8275]" aria-hidden="true" />
-                  ) : null}
-                  Financeiro do acerto
-                </h3>
-                <span className="text-[10px] font-bold text-[#8C8275] bg-[#E5DFD5] px-2 py-0.5 rounded">
-                  Fechamento na etapa 2
-                </span>
-              </div>
-            </CardHeader>
-            <CardContent className="p-4">
-              {financeLocked ? (
-                <p className="text-xs text-[#6B655E] flex items-start gap-2">
-                  <Lock className="h-3.5 w-3.5 mt-0.5 shrink-0 text-[#8C8275]" aria-hidden="true" />
-                  Destine todas as {bagQty} peça(s) da maleta (devolver, vendidas ou extraviado)
-                  para liberar o financeiro.
-                </p>
-              ) : (
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-                  <div>
-                    <span className="text-[#6B655E]">Devolvidas</span>
-                    <p className="font-bold text-[#2D2A26] text-sm">
-                      {finance.returnedQty} peça(s) ·{' '}
-                      {formatCurrency(rows.devolvidos.reduce((acc, r) => acc + r.qty * r.price, 0))}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="text-[#6B655E]">A pagar pelas vendidas</span>
-                    <p className="font-bold text-[#2D2A26] text-sm">
-                      {formatCurrency(finance.soldDueValue)}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="text-[#6B655E]">Extraviado cobrado</span>
-                    <p className="font-bold text-[#2D2A26] text-sm">
-                      {formatCurrency(finance.lostChargedValue)}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="text-[#6B655E]">Total devido</span>
-                    <p className="font-bold text-[#7A5C2E] text-sm">
-                      {formatCurrency(finance.dueValue)}
-                    </p>
-                  </div>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+          <FinanceiroAcertoCard
+            locked={financeLocked}
+            lockedBagQty={bagQty}
+            resellerName={reseller?.name || ''}
+            finance={finance}
+            commissionPct={commissionPct}
+            onCommissionChange={setCommissionPct}
+            onFinalize={handleFinalize}
+            isFinalizing={isFinalizing}
+          />
         </>
       )}
     </div>

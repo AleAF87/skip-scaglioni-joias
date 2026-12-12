@@ -9,7 +9,6 @@ import { toast } from 'sonner'
 
 import { resellerService } from '@/services/resellerService'
 import { resellerStockService } from '@/services/resellerStockService'
-import { resellerService as resSvc } from '@/services/resellerService'
 import { Reseller, ResellerIssue, ResellerReturn } from '@/types'
 import { formatCurrency, formatDateTime } from '@/lib/formatters'
 import { Button } from '@/components/ui/button'
