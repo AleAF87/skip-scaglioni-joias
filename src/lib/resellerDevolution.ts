@@ -189,6 +189,7 @@ export interface DevolutionFinanceSummary {
   bagTotalValue: number
   bagTotalQty: number
   returnedQty: number
+  soldFullValueOfSales: number
   soldDueValue: number
   soldQty: number
   lostChargedValue: number
@@ -232,6 +233,7 @@ export function computeDevolutionFinance(
     bagTotalValue: round2(initialBag.value),
     bagTotalQty: initialBag.qty,
     returnedQty: lineQty(rows.devolvidos),
+    soldFullValueOfSales: round2(soldFullValue),
     soldDueValue,
     soldQty: lineQty(rows.vendidas),
     lostChargedValue,

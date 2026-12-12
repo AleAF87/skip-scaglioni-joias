@@ -739,13 +739,13 @@ routerAdd(
           if (pendingQty > 0) {
             totalPendingQty += pendingQty
 
-            // Cálculo do valor a pagar à Scaglioni:
-            // Preço de venda menos a comissão da revendedora (ou valor total dependendo da regra; padrão: preço de venda - comissão)
+            // Cálculo do valor a pagar à Scaglioni (v0.0.379): a comissão da
+            // revendedora vale SOMENTE para peças VENDIDAS (bloco de vendas
+            // abaixo, que desconta a comissão do total da venda). Peça
+            // EXTRAVIADA cobrada vale o preço da maleta INTEGRAL, sem
+            // comissão; extraviada não cobrada não gera cobrança.
             const itemGrossTotal = sellingPrice * pendingQty
-            const itemResellerCut = (itemGrossTotal * commissionRate) / 100
-            scaglioniDueForThisItem = pendingCharge
-              ? Math.round((itemGrossTotal - itemResellerCut) * 100) / 100
-              : 0
+            scaglioniDueForThisItem = pendingCharge ? Math.round(itemGrossTotal * 100) / 100 : 0
             totalPendingValueDue += scaglioniDueForThisItem
 
             // Criar registro na tabela reseller_issues
@@ -756,7 +756,6 @@ routerAdd(
             issueRec.set('quantity', pendingQty)
             issueRec.set('reason', pendingReason)
             issueRec.set('unit_selling_price', sellingPrice)
-            issueRec.set('commission_rate', commissionRate)
             issueRec.set('scaglioni_due_total', scaglioniDueForThisItem)
             issueRec.set('charged', pendingCharge)
             issueRec.set('status', pendingCharge ? 'pending' : 'forgiven')
