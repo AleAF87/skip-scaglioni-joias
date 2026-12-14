@@ -11,6 +11,7 @@ import { ProductCreateModal } from '@/components/products/ProductCreateModal'
 import { ProductViewModal } from '@/components/products/ProductViewModal'
 import { ProductEditModal } from '@/components/products/ProductEditModal'
 import { ProductStockLocationModal } from '@/components/products/ProductStockLocationModal'
+import { TestDataTools } from '@/components/products/TestDataTools'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
@@ -388,14 +389,17 @@ export function ProductsPage() {
           </p>
         </div>
 
-        {/* Botão Principal no Topo */}
-        <Button
-          onClick={() => setIsCreateOpen(true)}
-          className="bg-gradient-to-r from-[#7A5C2E] via-[#A88742] to-[#7A5C2E] hover:from-[#634924] hover:to-[#634924] text-white px-5 h-11 rounded-xl font-bold shadow-md flex items-center gap-2 shrink-0"
-        >
-          <Plus className="h-4 w-4" />
-          <span>Adicionar novo produto</span>
-        </Button>
+        {/* Botão Principal no Topo + ferramentas de teste (só superadmin) */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+          <TestDataTools />
+          <Button
+            onClick={() => setIsCreateOpen(true)}
+            className="bg-gradient-to-r from-[#7A5C2E] via-[#A88742] to-[#7A5C2E] hover:from-[#634924] hover:to-[#634924] text-white px-5 h-11 rounded-xl font-bold shadow-md flex items-center gap-2"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Adicionar novo produto</span>
+          </Button>
+        </div>
       </div>
 
       {/* Card de Filtros e Busca */}
