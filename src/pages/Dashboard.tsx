@@ -59,18 +59,29 @@ export default function Dashboard() {
         setLoading(true)
       }
       try {
-        const [prodRes, salesRes, consignRes, settingsRes, resellerMap, resellerStockRes] =
-          await Promise.all([
-            pb.collection('products').getFullList({ expand: 'type' }),
-            pb.collection('sales').getFullList({ sort: '-created', expand: 'customer' }),
-            pb.collection('consignment_lists').getFullList(),
-            pb.collection('settings').getFullList(),
-            fetchResellerStockQuantityMap(),
-            pb
-              .collection('reseller_stock_items')
-              .getFullList({ filter: 'quantity > 0' })
-              .catch(() => []),
-          ])
+        const [
+          prodRes,
+          salesRes,
+          resellerSalesRes,
+          consignRes,
+          settingsRes,
+          resellerMap,
+          resellerStockRes,
+        ] = await Promise.all([
+          pb.collection('products').getFullList({ expand: 'type' }),
+          pb.collection('sales').getFullList({ sort: '-created', expand: 'customer,operator' }),
+          pb
+            .collection('reseller_sales')
+            .getFullList()
+            .catch(() => []),
+          pb.collection('consignment_lists').getFullList(),
+          pb.collection('settings').getFullList(),
+          fetchResellerStockQuantityMap(),
+          pb
+            .collection('reseller_stock_items')
+            .getFullList({ filter: 'quantity > 0' })
+            .catch(() => []),
+        ])
 
         if (!isMounted) return
 
@@ -129,26 +140,35 @@ export default function Dashboard() {
           days7Map[dayLabel] = 0
         }
 
+        const sumSale = (sVal: number, sDate: Date) => {
+          const sTime = sDate.getTime()
+
+          if (sTime >= startOfDay) todaySum += sVal
+          if (sTime >= startOfMonth) monthSum += sVal
+
+          // Check if in 7 days
+          const diffDays = Math.floor((now.getTime() - sTime) / (1000 * 60 * 60 * 24))
+          if (diffDays <= 6 && diffDays >= 0) {
+            const dayLabel = sDate.toLocaleDateString('pt-BR', {
+              weekday: 'short',
+              day: '2-digit',
+            })
+            if (days7Map[dayLabel] !== undefined) {
+              days7Map[dayLabel] += sVal
+            }
+          }
+        }
+
         salesRes.forEach((s: any) => {
           if (s.status === 'completed') {
-            const sDate = new Date(s.created)
-            const sTime = sDate.getTime()
-            const sVal = s.total || 0
+            sumSale(s.total || 0, new Date(s.created))
+          }
+        })
 
-            if (sTime >= startOfDay) todaySum += sVal
-            if (sTime >= startOfMonth) monthSum += sVal
-
-            // Check if in 7 days
-            const diffDays = Math.floor((now.getTime() - sTime) / (1000 * 60 * 60 * 24))
-            if (diffDays <= 6 && diffDays >= 0) {
-              const dayLabel = sDate.toLocaleDateString('pt-BR', {
-                weekday: 'short',
-                day: '2-digit',
-              })
-              if (days7Map[dayLabel] !== undefined) {
-                days7Map[dayLabel] += sVal
-              }
-            }
+        // Vendas do PDV da revendedora (reseller_sales) entram no quadro de vendas
+        resellerSalesRes.forEach((s: any) => {
+          if (s.status === 'completed') {
+            sumSale(s.total || 0, new Date(s.created))
           }
         })
 
@@ -272,18 +292,29 @@ export default function Dashboard() {
   const loadDashboardMetrics = async () => {
     setLoading(true)
     try {
-      const [prodRes, salesRes, consignRes, settingsRes, resellerMap, resellerStockRes] =
-        await Promise.all([
-          pb.collection('products').getFullList({ expand: 'type' }),
-          pb.collection('sales').getFullList({ sort: '-created', expand: 'customer' }),
-          pb.collection('consignment_lists').getFullList(),
-          pb.collection('settings').getFullList(),
-          fetchResellerStockQuantityMap(),
-          pb
-            .collection('reseller_stock_items')
-            .getFullList({ filter: 'quantity > 0' })
-            .catch(() => []),
-        ])
+      const [
+        prodRes,
+        salesRes,
+        resellerSalesRes,
+        consignRes,
+        settingsRes,
+        resellerMap,
+        resellerStockRes,
+      ] = await Promise.all([
+        pb.collection('products').getFullList({ expand: 'type' }),
+        pb.collection('sales').getFullList({ sort: '-created', expand: 'customer,operator' }),
+        pb
+          .collection('reseller_sales')
+          .getFullList()
+          .catch(() => []),
+        pb.collection('consignment_lists').getFullList(),
+        pb.collection('settings').getFullList(),
+        fetchResellerStockQuantityMap(),
+        pb
+          .collection('reseller_stock_items')
+          .getFullList({ filter: 'quantity > 0' })
+          .catch(() => []),
+      ])
 
       let pieces = 0
       let value = 0
@@ -335,22 +366,31 @@ export default function Dashboard() {
         days7Map[dayLabel] = 0
       }
 
+      const sumSale = (sVal: number, sDate: Date) => {
+        const sTime = sDate.getTime()
+
+        if (sTime >= startOfDay) todaySum += sVal
+        if (sTime >= startOfMonth) monthSum += sVal
+
+        const diffDays = Math.floor((now.getTime() - sTime) / (1000 * 60 * 60 * 24))
+        if (diffDays <= 6 && diffDays >= 0) {
+          const dayLabel = sDate.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit' })
+          if (days7Map[dayLabel] !== undefined) {
+            days7Map[dayLabel] += sVal
+          }
+        }
+      }
+
       salesRes.forEach((s: any) => {
         if (s.status === 'completed') {
-          const sDate = new Date(s.created)
-          const sTime = sDate.getTime()
-          const sVal = s.total || 0
+          sumSale(s.total || 0, new Date(s.created))
+        }
+      })
 
-          if (sTime >= startOfDay) todaySum += sVal
-          if (sTime >= startOfMonth) monthSum += sVal
-
-          const diffDays = Math.floor((now.getTime() - sTime) / (1000 * 60 * 60 * 24))
-          if (diffDays <= 6 && diffDays >= 0) {
-            const dayLabel = sDate.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit' })
-            if (days7Map[dayLabel] !== undefined) {
-              days7Map[dayLabel] += sVal
-            }
-          }
+      // Vendas do PDV da revendedora (reseller_sales) entram no quadro de vendas
+      resellerSalesRes.forEach((s: any) => {
+        if (s.status === 'completed') {
+          sumSale(s.total || 0, new Date(s.created))
         }
       })
 
@@ -624,7 +664,7 @@ export default function Dashboard() {
                 <tr className="bg-[#F3EAD8] text-[#2D2A26] font-semibold border-b border-[#E5DFD5]">
                   <th className="py-2.5 px-4">Código</th>
                   <th className="py-2.5 px-4">Cliente</th>
-                  <th className="py-2.5 px-4">Pagamento</th>
+                  <th className="py-2.5 px-4">Vendedor</th>
                   <th className="py-2.5 px-4">Data</th>
                   <th className="py-2.5 px-4 text-right">Total</th>
                 </tr>
@@ -643,8 +683,8 @@ export default function Dashboard() {
                       <td className="py-2.5 px-4 font-medium text-[#2D2A26]">
                         {s.expand?.customer?.name || 'Consumidor Final'}
                       </td>
-                      <td className="py-2.5 px-4 uppercase text-[#6B655E]">
-                        {s.payment_method} {s.installments > 1 ? `(${s.installments}x)` : ''}
+                      <td className="py-2.5 px-4 text-[#6B655E]">
+                        {s.expand?.operator?.name || '—'}
                       </td>
                       <td className="py-2.5 px-4 text-[#6B655E]">{formatDateTime(s.created)}</td>
                       <td className="py-2.5 px-4 text-right font-bold text-[#2D2A26]">
