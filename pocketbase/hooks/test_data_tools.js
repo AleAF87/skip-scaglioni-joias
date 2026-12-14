@@ -5,7 +5,8 @@
 //
 // JSVM do Skip Cloud: SEM require local/global, SEM object spread, SEM specifier
 // de módulo Node (nem em comentários). Padrão dos hooks existentes: $app via
-// parâmetro, funções puras inline nos handlers, rotas com $apis.requireSuperuserAuth().
+// parâmetro, funções puras inline nos handlers, rotas com $apis.requireAuth() +
+// checagem de cargo 'superadmin' dentro do handler (usuário do app, não superusuário do PB).
 //
 // Nome do produto (mesma regra do StockInventory): p.nome_produto || p.description.
 // Teste identificado por: nome começando com "Teste" (Teste 01, Teste 02, ...).
@@ -683,5 +684,5 @@ routerAdd(
 
     return e.json(200, summary)
   },
-  $apis.requireSuperuserAuth(),
+  $apis.requireAuth(),
 )
