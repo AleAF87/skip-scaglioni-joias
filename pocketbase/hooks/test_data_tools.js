@@ -5,41 +5,16 @@
 //
 // JSVM do Skip Cloud: SEM require local/global, SEM object spread, SEM specifier
 // de módulo Node (nem em comentários). Padrão dos hooks existentes: $app via
-// parâmetro, funções puras inline nos handlers, rotas com $apis.requireSuperuser().
+// parâmetro, funções puras inline nos handlers, rotas com $apis.requireSuperuserAuth().
 //
 // Nome do produto (mesma regra do StockInventory): p.nome_produto || p.description.
 // Teste identificado por: nome começando com "Teste" (Teste 01, Teste 02, ...).
 
-// ---------- Helpers puros (sem $app) ----------
-
-const tdNomeProduto = (p) => {
-  const nome = String((p && (p.getString ? p.getString('nome_produto') : p.nome_produto)) || '')
-  const desc = String((p && (p.getString ? p.getString('description') : p.description)) || '')
-  return (nome.trim() || desc.trim()).toLowerCase()
-}
-
-const tdIsTestProduct = (p) => tdNomeProduto(p).indexOf('teste') === 0
-
-const tdCollectItemProductIds = (items, out) => {
-  const arr = Array.isArray(items) ? items : []
-  for (let i = 0; i < arr.length; i++) {
-    const it = arr[i]
-    if (!it) continue
-    const pid = String(it.product_id || it.productId || it.product || it.id || '')
-    if (pid) out[pid] = true
-  }
-}
-
-const tdCountItems = (items) => {
-  const arr = Array.isArray(items) ? items : []
-  let n = 0
-  for (let i = 0; i < arr.length; i++) {
-    n += Number((arr[i] && (arr[i].quantity || arr[i].qty)) || 0)
-  }
-  return n
-}
-
 // ---------- Handlers ----------
+// ATENÇÃO (JSVM do Skip Cloud): callbacks do routerAdd rodam em um pool de VM
+// separado — helpers declarados no topo do arquivo NÃO são visíveis dentro dos
+// handlers. Por isso cada função auxiliar é redeclarada dentro do callback que
+// a usa.
 
 // POST/GET /backend/v1/test-data/generate?count=80
 routerAdd(
@@ -229,6 +204,22 @@ routerAdd(
       return e.json(403, { error: 'Acesso restrito ao Super Administrador.' })
     }
 
+    const tdNomeProduto = (p) => {
+      const nome = String((p && (p.getString ? p.getString('nome_produto') : p.nome_produto)) || '')
+      const desc = String((p && (p.getString ? p.getString('description') : p.description)) || '')
+      return (nome.trim() || desc.trim()).toLowerCase()
+    }
+    const tdIsTestProduct = (p) => tdNomeProduto(p).indexOf('teste') === 0
+    const tdCollectItemProductIds = (items, out) => {
+      const arr = Array.isArray(items) ? items : []
+      for (let i = 0; i < arr.length; i++) {
+        const it = arr[i]
+        if (!it) continue
+        const pid = String(it.product_id || it.productId || it.product || it.id || '')
+        if (pid) out[pid] = true
+      }
+    }
+
     const testIds = []
     try {
       let page = 1
@@ -385,6 +376,16 @@ routerAdd(
     const info = e.requestInfo()
     if (!info.auth || info.auth.get('role') !== 'superadmin') {
       return e.json(403, { error: 'Acesso restrito ao Super Administrador.' })
+    }
+
+    const tdCollectItemProductIds = (items, out) => {
+      const arr = Array.isArray(items) ? items : []
+      for (let i = 0; i < arr.length; i++) {
+        const it = arr[i]
+        if (!it) continue
+        const pid = String(it.product_id || it.productId || it.product || it.id || '')
+        if (pid) out[pid] = true
+      }
     }
 
     let confirm = false
@@ -682,5 +683,5 @@ routerAdd(
 
     return e.json(200, summary)
   },
-  $apis.requireSuperuser(),
+  $apis.requireSuperuserAuth(),
 )

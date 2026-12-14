@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useAuth } from '@/contexts/AuthContext'
 import { toast } from '@/hooks/use-toast'
-import { pb } from '@/lib/pocketbase/client'
+import pb from '@/lib/pocketbase/client'
 import { getBackendErrorMessage } from '@/lib/backendErrors'
 import { Button } from '@/components/ui/button'
 import {
@@ -52,8 +52,8 @@ const PREVIEW_ROWS: Array<{ key: keyof TestCleanupPreview; label: string }> = [
 ]
 
 export function TestDataTools() {
-  const { profile } = useAuth()
-  const isSuperadmin = profile?.role === 'superadmin'
+  const { isSuperAdmin } = useAuth()
+  const isSuperadmin = isSuperAdmin
 
   const [generateOpen, setGenerateOpen] = useState(false)
   const [count, setCount] = useState('80')
