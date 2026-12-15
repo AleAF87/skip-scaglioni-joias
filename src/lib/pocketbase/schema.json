@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14T18:02:57.212Z",
+  "generatedAt": "2026-12-15T21:11:56.766Z",
   "collections": [
     {
       "name": "users",
@@ -1407,6 +1407,12 @@
           "type": "json",
           "required": false,
           "system": false
+        },
+        {
+          "name": "return_deadline",
+          "type": "date",
+          "required": false,
+          "system": false
         }
       ],
       "indexes": [
@@ -2757,6 +2763,18 @@
           "required": false,
           "system": false,
           "autodateTriggers": ["onCreate", "onUpdate"]
+        },
+        {
+          "name": "block_seq",
+          "type": "number",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "list_order",
+          "type": "number",
+          "required": false,
+          "system": false
         }
       ],
       "indexes": []
