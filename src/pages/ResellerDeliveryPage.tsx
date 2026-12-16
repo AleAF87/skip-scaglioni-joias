@@ -142,6 +142,15 @@ export default function ResellerDeliveryPage() {
   const { user, isSuperAdmin } = useAuth()
   const resellerId = searchParams.get('reseller') || ''
 
+  // Retorno sonoro da leitura (bipe, código, categoria/nome e valor): switches
+  // combináveis salvos por usuário no localStorage, com ref sincronizada para
+  // o processScan ler sem recriar closures.
+  const {
+    audioFlags,
+    audioFlagsRef,
+    changeAudioFlags: handleAudioFlagsChange,
+  } = useScanAudio(user?.id)
+
   const [reseller, setReseller] = useState<Reseller | null>(null)
   const [isLoadingContext, setIsLoadingContext] = useState(true)
   const [contextError, setContextError] = useState<string | null>(null)
@@ -270,6 +279,29 @@ export default function ResellerDeliveryPage() {
     )
   }, [])
 
+  // Categoria (Tipo/Material) de UM produto, para a fala da leitura (mesma
+  // resolução da linha exibida: busca no cliente quando vem sem expand).
+  const fetchCategoryForProduct = useCallback(
+    async (product: Product): Promise<{ tipo: string; material: string }> => {
+      const existing = categoryNamesRef.current[product.id]
+      if (existing) return existing
+      const links = (product as unknown as { expand?: Record<string, unknown> }).expand?.[
+        'product_category_links(product)'
+      ]
+      if (links || product.expand?.type || product.expand?.material) {
+        return resolveStockTypeMaterialNames(product)
+      }
+      try {
+        const names = await fetchStockTypeMaterialNames(product.id)
+        setCategoryNames((prev) => (prev[product.id] ? prev : { ...prev, [product.id]: names }))
+        return names
+      } catch {
+        return resolveStockTypeMaterialNames(product)
+      }
+    },
+    [],
+  )
+
   // Peças do rascunho e da lista de pesquisa sem expand: busca as categorias
   useEffect(() => {
     void ensureCategoryNames(draftItems.map((it) => it.product))
@@ -379,10 +411,7 @@ export default function ResellerDeliveryPage() {
   // viaScan: leitura (USB/câmera/digitação) — o destaque visual de "repetido"
   // (fundo desfocado 3s) fica só para o clique no botão Adicionar.
   const addProductToBasket = useCallback(
-    async (
-      prod: Product,
-      viaScan = false,
-    ): Promise<'added' | 'incremented' | 'failed'> => {
+    async (prod: Product, viaScan = false): Promise<'added' | 'incremented' | 'failed'> => {
       if (!resellerId) return 'failed'
       const existing = draftItems.find((it) => isSameBasketProduct(it.product, prod))
       const stockQty = prod.quantity ?? 0
@@ -422,10 +451,7 @@ export default function ResellerDeliveryPage() {
           } else if (existing) {
             blockSeq = 0
           } else {
-            const located = await deliveryBlocksService.locateBlockForProduct(
-              resellerId,
-              prod.id,
-            )
+            const located = await deliveryBlocksService.locateBlockForProduct(resellerId, prod.id)
             blockSeq = located || 0
           }
           const listOrder = await deliveryBlocksService.assignPosition(resellerId, blockSeq)
@@ -1084,7 +1110,9 @@ export default function ResellerDeliveryPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => void addProductToBasket(prod, targetBlockSeqRef.current !== null)}
+                      onClick={() =>
+                        void addProductToBasket(prod, targetBlockSeqRef.current !== null)
+                      }
                       className="text-xs border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8] h-8 px-2.5 shrink-0"
                     >
                       Adicionar
@@ -1258,7 +1286,10 @@ export default function ResellerDeliveryPage() {
                       const seq = Math.max(0, Math.floor(Number(it.block_seq) || 0))
                       const prevSeq =
                         idx > 0
-                          ? Math.max(0, Math.floor(Number(inStockDraftItems[idx - 1].block_seq) || 0))
+                          ? Math.max(
+                              0,
+                              Math.floor(Number(inStockDraftItems[idx - 1].block_seq) || 0),
+                            )
                           : -1
                       const isBlockStart = seq > 0 && seq !== prevSeq
                       return (
@@ -1271,7 +1302,12 @@ export default function ResellerDeliveryPage() {
                             >
                               <span className="h-px flex-1 bg-[#C6A664]/60" />
                               <span className="text-[10px] font-bold uppercase tracking-wide text-[#7A5C2E] bg-[#F3EAD8] border border-[#C6A664]/50 rounded-full px-2.5 py-0.5 whitespace-nowrap">
-                                {blockDividerLabel(seq, ...)}
+                                {blockDividerLabel(
+                                  seq,
+                                  inStockDraftItems
+                                    .filter((x) => Math.floor(Number(x.block_seq) || 0) === seq)
+                                    .reduce((acc, x) => acc + x.quantity, 0),
+                                )}
                               </span>
                               <span className="h-px flex-1 bg-[#C6A664]/60" />
                             </div>
