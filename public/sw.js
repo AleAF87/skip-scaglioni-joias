@@ -1,6 +1,6 @@
 // Service Worker para PWA da Scaglioni Joias.
 // Garante atualização imediata (skipWaiting + clients.claim) e expurgo de qualquer cache antigo.
-const CACHE_NAME = 'scaglioni-cache-v3'
+const CACHE_NAME = 'scaglioni-cache-v4'
 const STATIC_ASSETS = [
   '/manifest.webmanifest',
   '/favicon.ico',
