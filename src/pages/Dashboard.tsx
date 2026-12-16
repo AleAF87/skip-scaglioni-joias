@@ -2,7 +2,10 @@ import React, { useState, useEffect } from 'react'
 import { productService } from '@/services/productService'
 import { salesService } from '@/services/salesService'
 import { resellerService } from '@/services/resellerService'
+import { resellerStockService } from '@/services/resellerStockService'
 import { getProductTotalStock, fetchResellerStockQuantityMap } from '@/services/totalStockService'
+import { DeliveryDeadlinesBoard } from '@/components/resellers/DeliveryDeadlinesBoard'
+import type { ResellerDelivery } from '@/types'
 import pb from '@/lib/pocketbase/client'
 import { formatCurrency, formatDateTime } from '@/lib/formatters'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
@@ -37,7 +40,8 @@ import { Link } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 
 export default function Dashboard() {
-  const { isSuperAdmin } = useAuth()
+  const { isSuperAdmin, canManageInternal } = useAuth()
+  const [deadlineDeliveries, setDeadlineDeliveries] = useState<ResellerDelivery[]>([])
   const [salesToday, setSalesToday] = useState(0)
   const [salesMonth, setSalesMonth] = useState(0)
   const [totalStockPieces, setTotalStockPieces] = useState(0)
@@ -84,6 +88,16 @@ export default function Dashboard() {
         ])
 
         if (!isMounted) return
+
+        if (canManageInternal) {
+          // v0.0.392: maletas de todas as revendedoras para o quadro de prazos no Dashboard
+          resellerStockService
+            .getDeliveries({})
+            .then((dels) => {
+              if (isMounted) setDeadlineDeliveries(dels)
+            })
+            .catch((err) => console.error('Erro ao carregar maletas (quadro de prazos):', err))
+        }
 
         // Stock totals (estoque total somado: geral + e-commerce + revendedoras)
         let pieces = 0
@@ -558,6 +572,9 @@ export default function Dashboard() {
           </p>
         </Card>
       </div>
+
+      {/* Quadro de prazos das maletas (v0.0.392) — mesmo quadro da página Revendedoras */}
+      {canManageInternal && <DeliveryDeadlinesBoard deliveries={deadlineDeliveries} />}
 
       {/* Charts Section: 7-Day sales (Bar) + Product Types (Pie) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
