@@ -85,6 +85,7 @@ export const resellerStockService = {
       selling_price?: number
     }>
     notes?: string
+    return_deadline?: string
     signature_data?: string
     signer_name?: string
   }) {

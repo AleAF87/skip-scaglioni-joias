@@ -29,7 +29,7 @@ routerAdd(
     }
 
     const body = e.requestInfo().body || {}
-    const { reseller_id, items, notes, signature_data, signer_name } = body
+    const { reseller_id, items, notes, return_deadline, signature_data, signer_name } = body
 
     if (!reseller_id) {
       return e.json(400, { error: 'Selecione a revendedora.' })
@@ -203,6 +203,9 @@ routerAdd(
         deliveryRec.set('total_items_count', totalItemsCount)
         deliveryRec.set('total_value', totalValue)
         deliveryRec.set('notes', notes || '')
+        if (return_deadline) {
+          deliveryRec.set('return_deadline', String(return_deadline))
+        }
 
         if (signature_data) {
           deliveryRec.set('status', 'accepted')
