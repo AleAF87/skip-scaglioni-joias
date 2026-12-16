@@ -1,3 +1,60 @@
+// Helpers de pagamento múltiplo + fiado (Lote 2, v0.0.392). JSVM: sem spread.
+function normalizeRsPayments(rawPayments, fallbackMethod, total) {
+  const list = []
+  if (rawPayments && rawPayments.length > 0) {
+    for (let i = 0; i < rawPayments.length; i++) {
+      const p = rawPayments[i]
+      const amount = Math.max(0, Math.round((parseFloat(p.amount) || 0) * 100) / 100)
+      if (amount <= 0) continue
+      list.push({
+        method: p.method || fallbackMethod || 'pix',
+        amount: amount,
+        notes: p.notes || '',
+      })
+    }
+  }
+  if (list.length === 0 && fallbackMethod) {
+    list.push({ method: fallbackMethod, amount: total, notes: '' })
+  }
+  return list
+}
+
+function rsPaymentsTotal(list) {
+  let sum = 0
+  for (let i = 0; i < list.length; i++) sum += list[i].amount
+  return Math.round(sum * 100) / 100
+}
+
+// Log de SAÍDA no estoque da revendedora (stock_movements) por item vendido.
+// A venda da revendedora baixa o estoque DELE (reseller_stock_items); o
+// estoque físico da loja não muda, então o log reflete o saldo da posse.
+function logRsSaleStockMovements(txApp, items, operadorId, saleCode, resellerName) {
+  const movementsCol = txApp.findCollectionByNameOrId('stock_movements')
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    try {
+      const productId = item.product_id
+      if (!productId) continue
+      const prod = txApp.findRecordById('products', productId)
+      const qty = parseInt(item.quantity, 10) || 0
+      if (qty <= 0) continue
+      const prev = prod.getInt('quantity') || 0
+      const mov = new Record(movementsCol)
+      mov.set('product', productId)
+      mov.set('tipo', 'saida')
+      mov.set('quantidade_anterior', prev)
+      mov.set('quantidade_nova', prev)
+      mov.set('diferenca', -qty)
+      mov.set('origem', 'venda_pdv_revendedora')
+      if (operadorId) mov.set('operador', operadorId)
+      mov.set('observacao', 'Venda ' + saleCode + (resellerName ? ' — ' + resellerName : ''))
+      txApp.save(mov)
+    } catch (err) {
+      console.log('stock_movements venda revendedora: falha no log: ' + err)
+    }
+  }
+}
+
 // Hook para operações transacionais do Módulo de Estoque Próprio da Revendedora
 // Inclui:
 // 1. POST /backend/v1/reseller-stock/delivery
@@ -342,6 +399,7 @@ routerAdd(
       installments = 1,
       notes,
     } = body
+    const rawPayments = body.payments
 
     if (!items || !Array.isArray(items) || items.length === 0) {
       return e.json(400, { error: 'Carrinho de compras vazio.' })
@@ -510,6 +568,29 @@ routerAdd(
         saleRec.set('payment_method', payment_method)
         saleRec.set('installments', Math.max(1, parseInt(installments, 10) || 1))
         saleRec.set('notes', notes || '')
+
+        // Lote 2 (v0.0.392): múltiplos pagamentos + fiado (saldo pendente).
+        const payments = normalizeRsPayments(rawPayments, payment_method, total)
+        const paid = rsPaymentsTotal(payments)
+        const pending = Math.round((total - paid) * 100) / 100
+        if (pending > 0 && !customer_id) {
+          throw new Error('Venda com saldo pendente (fiado) exige cliente cadastrado.')
+        }
+        saleRec.set('payments', JSON.stringify(payments))
+        saleRec.set('paid_amount', paid)
+        saleRec.set('pending_amount', pending)
+        if (pending > 0) {
+          saleRec.set('is_fiado', true)
+          saleRec.set('fiado_due_date', body.fiado_due_date || null)
+        }
+
+        logRsSaleStockMovements(
+          txApp,
+          processedItems,
+          authUser.id,
+          saleCode,
+          resellerRecord.getString('name'),
+        )
 
         txApp.save(saleRec)
         finalSale = saleRec

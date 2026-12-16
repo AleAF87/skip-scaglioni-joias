@@ -1,3 +1,61 @@
+// Helpers de pagamento múltiplo + fiado (Lote 2, v0.0.392). JSVM: sem spread.
+function normalizeSalePayments(rawPayments, fallbackMethod, total) {
+  const list = []
+  if (rawPayments && rawPayments.length > 0) {
+    for (let i = 0; i < rawPayments.length; i++) {
+      const p = rawPayments[i]
+      const amount = Math.max(0, Math.round((parseFloat(p.amount) || 0) * 100) / 100)
+      if (amount <= 0) continue
+      list.push({
+        method: p.method || fallbackMethod || 'pix',
+        amount: amount,
+        notes: p.notes || '',
+      })
+    }
+  }
+  if (list.length === 0 && fallbackMethod) {
+    list.push({ method: fallbackMethod, amount: total, notes: '' })
+  }
+  return list
+}
+
+function paymentsTotal(list) {
+  let sum = 0
+  for (let i = 0; i < list.length; i++) sum += list[i].amount
+  return Math.round(sum * 100) / 100
+}
+
+// Log de saída de estoque em stock_movements (vendas não tocam products.quantity
+// quando vêm de posse de revendedora — nessas não há log de estoque físico).
+function logSaleStockMovements(txApp, items, operadorId, saleCode) {
+  const movementsCol = txApp.findCollectionByNameOrId('stock_movements')
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    try {
+      if (item.stock_origin === 'reseller') continue
+      const productId = item.product_id
+      if (!productId) continue
+      const prod = txApp.findRecordById('products', productId)
+      const prev = prod.getInt('quantity') || 0
+      const qty = parseInt(item.quantity, 10) || 0
+      if (qty <= 0) continue
+      const next = prev + qty
+      const mov = new Record(movementsCol)
+      mov.set('product', productId)
+      mov.set('tipo', 'saida')
+      mov.set('quantidade_anterior', prev)
+      mov.set('quantidade_nova', next)
+      mov.set('diferenca', qty)
+      mov.set('origem', 'venda_pdv')
+      if (operadorId) mov.set('operador', operadorId)
+      mov.set('observacao', 'Venda ' + saleCode)
+      txApp.save(mov)
+    } catch (err) {
+      console.log('stock_movements venda: falha no log: ' + err)
+    }
+  }
+}
+
 // Hook for atomic sale completion and inventory deduction
 routerAdd(
   'POST',
@@ -15,6 +73,7 @@ routerAdd(
 
     const body = e.requestInfo().body || {}
     const { customer_id, items, discount = 0, payment_method, installments = 1, sale_id } = body
+    const rawPayments = body.payments
 
     if (!items || !Array.isArray(items) || items.length === 0) {
       return e.json(400, { error: 'O carrinho está vazio.' })
@@ -213,6 +272,25 @@ routerAdd(
         saleRec.set('installments', numInstallments)
         saleRec.set('installment_value', installmentValue)
         saleRec.set('operator', authUser.id)
+
+        // Lote 2 (v0.0.392): múltiplos pagamentos + fiado (saldo pendente).
+        // `payments` opcional: [{ method, amount, notes }]; sem lista, o total
+        // é atribuído à forma `payment_method` (comportamento anterior).
+        const payments = normalizeSalePayments(rawPayments, payment_method, total)
+        const paid = paymentsTotal(payments)
+        const pending = Math.round((total - paid) * 100) / 100
+        if (pending > 0 && !customer_id) {
+          throw new Error('Venda com saldo pendente (fiado) exige cliente cadastrado.')
+        }
+        saleRec.set('payments', JSON.stringify(payments))
+        saleRec.set('paid_amount', paid)
+        saleRec.set('pending_amount', pending)
+        if (pending > 0) {
+          saleRec.set('is_fiado', true)
+          saleRec.set('fiado_due_date', body.fiado_due_date || null)
+        }
+
+        logSaleStockMovements(txApp, items, authUser.id, saleRec.getString('code') || saleCode)
 
         txApp.save(saleRec)
         finalSaleRecord = saleRec

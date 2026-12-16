@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-16T14:00:03.116Z",
+  "generatedAt": "2026-12-16T14:07:17.648Z",
   "collections": [
     {
       "name": "users",
@@ -1101,6 +1101,18 @@
           "required": false,
           "system": false,
           "autodateTriggers": ["onCreate", "onUpdate"]
+        },
+        {
+          "name": "payments",
+          "type": "json",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "paid_amount",
+          "type": "number",
+          "required": false,
+          "system": false
         }
       ],
       "indexes": [
@@ -1552,6 +1564,18 @@
           "required": false,
           "system": false,
           "collectionRef": "reseller_returns"
+        },
+        {
+          "name": "payments",
+          "type": "json",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "paid_amount",
+          "type": "number",
+          "required": false,
+          "system": false
         }
       ],
       "indexes": [
