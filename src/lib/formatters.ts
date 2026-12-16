@@ -105,6 +105,14 @@ export function formatCurrency(value?: number | null): string {
 export function formatDate(dateString?: string | null): string {
   if (!dateString) return '—'
   try {
+    // Datas "só dia" (YYYY-MM-DD, ex.: return_deadline): o ano/mês/dia é
+    // formatado direto, sem passar por fuso horário — new Date("2026-01-15")
+    // é meia-noite UTC e, em fuso negativo (America/Sao_Paulo), exibiria
+    // um dia a menos (14/01).
+    const isoOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateString.trim())
+    if (isoOnly) {
+      return `${isoOnly[3]}/${isoOnly[2]}/${isoOnly[1]}`
+    }
     const d = new Date(dateString)
     if (isNaN(d.getTime())) return '—'
     return new Intl.DateTimeFormat('pt-BR', {
