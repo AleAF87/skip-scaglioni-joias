@@ -366,6 +366,8 @@ export interface ResellerDelivery {
   balance_due?: number
   financial_status?: 'open' | 'partial' | 'settled'
   notes?: string
+  /** Prazo de devolução da maleta (v0.0.387, data YYYY-MM-DD). */
+  return_deadline?: string
   /** Texto editável do Termo de Recebimento de Maleta (v0.0.291) */
   term_text?: string
   signature_image?: string

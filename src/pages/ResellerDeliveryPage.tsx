@@ -23,19 +23,18 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { ImageLightbox } from '@/components/ImageLightbox'
 import {
-  buildBlocksState,
+  buildBlocksStateFromItems,
   deliveryBlocksService,
-  locateBlockForItem,
-  BlockRecord,
   DeliveryBlocksState,
+  PositionedDraftItem,
 } from '@/services/deliveryBlocksService'
-import { buildDeliveryBlocksSnapshotFromRecords } from '@/lib/blocksSnapshot'
+import { buildDeliveryBlocksSnapshotFromItems } from '@/lib/blocksSnapshot'
 import { deliveryDraftService, DraftBasketItem } from '@/services/deliveryDraftService'
 import { ConferenceModal } from '@/components/resellers/ConferenceModal'
 import { BarcodeScannerModal } from '@/components/pos/BarcodeScannerModal'
 import { resellerStockService } from '@/services/resellerStockService'
 import { productService } from '@/services/productService'
-import { formatCurrency, getFileUrl, getProductDisplayPhoto } from '@/lib/formatters'
+import { formatCurrency, formatDate, getFileUrl, getProductDisplayPhoto } from '@/lib/formatters'
 import { isExactCodeMatch } from '@/lib/barcodeSearch'
 import { getProductFullName } from '@/types/labelContent'
 import { Product, Reseller, ResellerStockItem } from '@/types'
@@ -53,16 +52,16 @@ import pb from '@/lib/pocketbase/client'
 /**
  * Montagem da Maleta (página dedicada /revendedoras/entrega?reseller=<id>).
  *
- * - Itens adicionados vão sempre para o TOPO da lista (mais recente primeiro).
- * - Rascunho persistido no PocketBase em tempo real (coleção reseller_delivery_drafts,
- *   um registro por item) — sem botão salvar; abrir em outro dispositivo mostra a lista.
- * - Leitor de código de barras global (fase capture): lê sem precisar de foco no campo,
- *   limpa o valor anterior e inclui o produto automaticamente.
- * - Fotos com zoom (lightbox) no estoque e na lista da maleta.
- * - Blocos: cada bloco guarda a LISTA de peças (IDs dos produtos). Clicar em um
- *   bloco direciona a próxima leitura para ele; na confirmação, o retrato dos
- *   blocos (seq + IDs) é gravado na maleta (reseller_deliveries.blocks_snapshot)
- *   e impresso no Termo de Recebimento.
+ * - Modelo LISTA-RASCUNHO com posição explícita (v0.0.387): cada item sabe onde
+ *   está — `block_seq` (1-based; 0 = bloco corrente) e `list_order` (posição).
+ *   Ao recarregar, a lista aparece exatamente como salva (ordenada por
+ *   list_order, agrupada por block_seq) — nada é recalculado nem reordenado.
+ * - Item repetido (mesmo produto) → mesmo bloco do primeiro incluído; item
+ *   incluído selecionando um bloco → entra NAQUELE bloco, posição sequencial
+ *   seguinte; "Separar Bloco" fecha o bloco corrente e o próximo item inicia o
+ *   bloco seguinte.
+ * - Prazo de devolução: data com sugestão padrão de 30 dias, editável depois na
+ *   maleta (campo return_deadline da entrega).
  */
 
 const SCAN_MIN_LENGTH = 3
@@ -80,15 +79,26 @@ function productPhotoUrls(p: Product): string[] {
   return urls
 }
 
-/** Rótulo da divisória do bloco, ex.: "Bloco 1 — 9 peças".
- */
-function blockDividerLabel(blockIndex: number, pieces: number): string {
-  return `Bloco ${blockIndex + 1} — ${pieces} peça${pieces === 1 ? '' : 's'}`
+/** Data local de hoje em YYYY-MM-DD (fuso do dispositivo). */
+function todayLocalIsoDate(): string {
+  const d = new Date()
+  const month = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${d.getFullYear()}-${month}-${day}`
 }
 
-/** Soma das peças dos blocos já fechados. */
-function countClosedBlockPieces(state: DeliveryBlocksState): number {
-  return state.closedBlocks.reduce((acc, n) => acc + n, 0)
+/** Data local + N dias em YYYY-MM-DD. */
+function plusDaysIsoDate(days: number, from?: string): string {
+  const base = from ? new Date(`${from}T12:00:00`) : new Date()
+  base.setDate(base.getDate() + days)
+  const month = String(base.getMonth() + 1).padStart(2, '0')
+  const day = String(base.getDate()).padStart(2, '0')
+  return `${base.getFullYear()}-${month}-${day}`
+}
+
+/** Rótulo da divisória do bloco, ex.: "Bloco 1 — 9 peças". */
+function blockDividerLabel(blockIndex: number, pieces: number): string {
+  return `Bloco ${blockIndex} — ${pieces} peça${pieces === 1 ? '' : 's'}`
 }
 
 /**
@@ -141,7 +151,7 @@ export default function ResellerDeliveryPage() {
   const [productSearch, setProductSearch] = useState('')
   const [stockItems, setStockItems] = useState<ResellerStockItem[]>([])
 
-  // Maleta (rascunho no PocketBase) — mais recente primeiro
+  // Maleta (rascunho no PocketBase) — na ordem salva (list_order)
   const [draftItems, setDraftItems] = useState<DraftBasketItem[]>([])
   const [isLoadingDraft, setIsLoadingDraft] = useState(true)
 
@@ -165,9 +175,10 @@ export default function ResellerDeliveryPage() {
   const [isSubmittingDelivery, setIsSubmittingDelivery] = useState(false)
   const [deliveryNotes, setDeliveryNotes] = useState('')
 
-  // Blocos visuais da montagem ("Separar Bloco") — persistidos no PocketBase.
-  // Guardamos os REGISTROS brutos e derivamos o estado exibido deles (v0.0.338).
-  const [blockRecords, setBlockRecords] = useState<BlockRecord[]>([])
+  // v0.0.387 — Prazo de devolução da entrega (sugestão padrão: 30 dias)
+  const [returnDeadline, setReturnDeadline] = useState<string>(() => plusDaysIsoDate(30))
+
+  // Quadro de totais por bloco (derivado dos itens posicionados, sem registros)
   const [isCreatingBlock, setIsCreatingBlock] = useState(false)
 
   // v0.0.359 — Produto repetido (clique): destaque central com fundo desfocado 3s
@@ -181,43 +192,16 @@ export default function ResellerDeliveryPage() {
   categoryNamesRef.current = categoryNames
   const fetchingCategories = useRef<Set<string>>(new Set())
 
-  // IDs das peças reais da maleta (uma entrada por unidade) + estado derivado
-  // dos registros de bloco (fonte única: blockRecords).
-  const draftItemIds = useMemo(
-    () => draftItems.flatMap((it) => Array<string>(it.quantity).fill(it.product.id)),
+  // Bloco-alvo da próxima leitura: número do bloco (1-based) ou null = corrente
+  const [targetBlockSeq, setTargetBlockSeq] = useState<number | null>(null)
+  const targetBlockSeqRef = useRef<number | null>(null)
+  targetBlockSeqRef.current = targetBlockSeq
+
+  // Estado derivado dos blocos (contagem por bloco) — fonte: itens posicionados
+  const blocksState: DeliveryBlocksState = useMemo(
+    () => buildBlocksStateFromItems(draftItems),
     [draftItems],
   )
-  const blocksState = useMemo(
-    () => buildBlocksState(blockRecords, draftItemIds),
-    [blockRecords, draftItemIds],
-  )
-
-  // Retorno sonoro da leitura (por usuário, salvo no localStorage) — aquece a
-  // lista de vozes na montagem (voz feminina pt-BR já na 1ª leitura da sessão).
-  const {
-    audioFlags,
-    audioFlagsRef,
-    changeAudioFlags: handleAudioFlagsChange,
-  } = useScanAudio(user?.id)
-  const fetchCategoryForProduct = useCallback(async (product: Product) => {
-    const local = categoryNamesRef.current[product.id] || resolveStockTypeMaterialNames(product)
-    if (local.tipo || local.material) return local
-    const hasLinks = (product as unknown as { expand?: Record<string, unknown> }).expand?.[
-      'product_category_links(product)'
-    ]
-    if (hasLinks) return local
-    try {
-      const category = await fetchStockTypeMaterialNames(product.id)
-      setCategoryNames((prev) => ({ ...prev, [product.id]: category! }))
-      return category
-    } catch {
-      return local
-    }
-  }, [])
-  // Bloco alvo da leitura: índice do bloco fechado clicado (ou null = fluxo normal)
-  const [targetBlockIndex, setTargetBlockIndex] = useState<number | null>(null)
-  const targetBlockRef = useRef<number | null>(null)
-  targetBlockRef.current = targetBlockIndex
 
   // Modal de conferência
   const [conferenceOpen, setConferenceOpen] = useState(false)
@@ -310,44 +294,6 @@ export default function ResellerDeliveryPage() {
     }
   }, [repeatNotice])
 
-  // v0.0.340 — Fix 2: carrega o rascunho já ORDENADO de forma coerente com as
-  // piece_ids dos blocos: a peça direcionada (foco) a um bloco antigo fica
-  // DENTRO da fronteira do bloco dela, sem divisor fantasma e sem a
-  // contradição posição-física vs. pertença por piece_ids ao reabrir a página.
-  const orderDraftsByBlocks = useCallback(
-    (drafts: DraftBasketItem[], records: BlockRecord[]): DraftBasketItem[] => {
-      if (records.length === 0) return drafts
-      // IDs de peça na ordem dos blocos (bloco mais antigo primeiro — mesma
-      // ordem em que os blocos aparecem na lista, que é "mais recente no topo").
-      const order: string[] = []
-      const blockIdSet = new Set<string>()
-      for (const rec of records.slice().reverse()) {
-        for (const pid of rec.piece_ids || []) {
-          order.push(pid)
-          blockIdSet.add(pid)
-        }
-      }
-      // Resto (peças fora de bloco, ainda não separadas): mais recentes primeiro.
-      const rest: string[] = []
-      const seenRest = new Set<string>()
-      for (const it of drafts) {
-        for (let i = 0; i < it.quantity; i++) {
-          const pid = it.product.id
-          if (!blockIdSet.has(pid) && !seenRest.has(pid)) {
-            rest.push(pid)
-            seenRest.add(pid)
-          }
-        }
-      }
-      const fullOrder = [...order, ...rest]
-      const rank = new Map<string, number>()
-      fullOrder.forEach((pid, i) => rank.set(pid, i))
-      const rankOf = (it: DraftBasketItem) => rank.get(it.product.id) ?? fullOrder.length
-      return drafts.slice().sort((a, b) => rankOf(a) - rankOf(b))
-    },
-    [],
-  )
-
   // v0.0.340 — Fix 1: consulta a quantidade ATUAL de cada produto do rascunho
   // (o product_json do rascunho congela o estoque do momento da leitura).
   const refreshCurrentStock = useCallback(async (items: DraftBasketItem[]) => {
@@ -404,53 +350,27 @@ export default function ResellerDeliveryPage() {
       } catch {
         /* posse é informativa — falha silenciosa */
       }
-      // Rascunho (peças reais da maleta) — carregado ANTES da rotina de
-      // consistência dos blocos, que depende das peças para cruzar pertenças.
-      let draftLoaded = false
-      let loadedDrafts: DraftBasketItem[] = []
-      let loadedRecords: BlockRecord[] = []
+      // Rascunho: carregado na ordem SALVA (list_order) — nada é reordenado
       try {
         const drafts = await deliveryDraftService.list(resellerId)
-        loadedDrafts = drafts
-        draftLoaded = true
+        if (!cancelled) {
+          setDraftItems(drafts)
+          void refreshCurrentStock(drafts)
+        }
       } catch {
         if (!cancelled) toast.error('Não foi possível carregar o rascunho salvo da maleta.')
-      }
-      // Rotina de consistência (v0.0.339): roda SEMPRE na abertura da maleta.
-      // Aparar/remove blocos inconsistentes (IDs que não existem mais nas peças
-      // reais, "0 peça(s)" fantasma, legado sem correspondência) e renumera os
-      // restantes — NUNCA apaga o rascunho em si. Só roda com o rascunho
-      // carregado: falha de rede no rascunho não pode limpar blocos válidos.
-      try {
-        if (draftLoaded) {
-          const draftIds = loadedDrafts.flatMap((it) =>
-            Array<string>(it.quantity).fill(it.product.id),
-          )
-          loadedRecords = await deliveryBlocksService.consolidate(resellerId, draftIds)
-        } else {
-          loadedRecords = await deliveryBlocksService.listRecords(resellerId)
+      } finally {
+        if (!cancelled) {
+          setIsLoadingDraft(false)
+          setIsInitializing(false)
         }
-        if (!cancelled) setBlockRecords(loadedRecords)
-      } catch (err) {
-        console.error('Erro ao carregar/consistir blocos da maleta:', err)
-        if (!cancelled) toast.error('Não foi possível carregar os blocos salvos desta maleta.')
-      }
-      // Fix 2: aplica a ordem coerente com os blocos (só se o rascunho carregou
-      // — nunca reordena sobre uma carga falha).
-      if (draftLoaded && !cancelled) {
-        setDraftItems(orderDraftsByBlocks(loadedDrafts, loadedRecords))
-        setIsLoadingDraft(false)
-        void refreshCurrentStock(loadedDrafts)
-      } else if (!cancelled) {
-        setIsLoadingDraft(false)
       }
       await loadAvailableProducts()
-      if (!cancelled) setIsInitializing(false)
     })()
     return () => {
       cancelled = true
     }
-  }, [resellerId, loadAvailableProducts, orderDraftsByBlocks, refreshCurrentStock])
+  }, [resellerId, loadAvailableProducts, refreshCurrentStock])
 
   // ---------------------------------------------------------------------
   // Inclusão de produto na maleta (persiste no PocketBase na hora)
@@ -461,7 +381,6 @@ export default function ResellerDeliveryPage() {
   const addProductToBasket = useCallback(
     async (
       prod: Product,
-      targetBlock: number | null,
       viaScan = false,
     ): Promise<'added' | 'incremented' | 'failed'> => {
       if (!resellerId) return 'failed'
@@ -480,7 +399,7 @@ export default function ResellerDeliveryPage() {
           setDraftItems((prev) =>
             prev.map((it) => (it.id === existing.id ? { ...it, quantity: newQty } : it)),
           )
-          await deliveryDraftService.updateQuantity(existing.id, newQty)
+          await deliveryDraftService.update(existing.id, { quantity: newQty })
           if (!viaScan) {
             // Clique em peça JÁ incluída: mensagem em destaque no meio da tela,
             // com fundo desfocado, por 3 segundos (substitui o toast antigo).
@@ -493,41 +412,41 @@ export default function ResellerDeliveryPage() {
             )
             return 'failed'
           }
-          const item = await deliveryDraftService.add(resellerId, prod, 1, prod.selling_price || 0)
-          // Fix 2 (v0.0.340): peça direcionada a um bloco (foco) entra DENTRO da
-          // fronteira do bloco dela (mantendo os blocos contíguos); peça sem
-          // bloco-alvo vai para o TOPO, acima de todos os blocos fechados.
-          setDraftItems((prev) => {
-            if (targetBlock === null) return [item, ...prev]
-            // Índice do ÚLTIMO item do bloco alvo na lista atual (blocos são
-            // contíguos; se ainda não houver fronteira visível, cai no topo).
-            const seq = blockRecords.slice().reverse()[targetBlock]?.piece_ids || []
-            let lastIdx = -1
-            for (let i = 0; i < prev.length; i++) {
-              const inTarget = prev[i].quantity > 0 && seq.includes(prev[i].product.id)
-              if (inTarget) lastIdx = i
-              else if (lastIdx >= 0) break // fim da fronteira contígua do bloco
-            }
-            if (lastIdx < 0) return [item, ...prev]
-            return [...prev.slice(0, lastIdx + 1), item, ...prev.slice(lastIdx + 1)]
+          // Posição do novo item (v0.0.387):
+          // - bloco-alvo selecionado (targetBlockSeqRef) → entra NAQUELE bloco;
+          // - peça repetida → mesmo bloco do primeiro incluído;
+          // - caso contrário → bloco corrente (0 = sem bloco ainda).
+          let blockSeq = 0
+          if (targetBlockSeqRef.current) {
+            blockSeq = targetBlockSeqRef.current
+          } else if (existing) {
+            blockSeq = 0
+          } else {
+            const located = await deliveryBlocksService.locateBlockForProduct(
+              resellerId,
+              prod.id,
+            )
+            blockSeq = located || 0
+          }
+          const listOrder = await deliveryBlocksService.assignPosition(resellerId, blockSeq)
+          const item = await deliveryDraftService.add(resellerId, {
+            product_id: prod.id,
+            quantity: 1,
+            selling_price: prod.selling_price || 0,
+            block_seq: blockSeq,
+            list_order: listOrder,
           })
+          setDraftItems((prev) =>
+            [...prev, item].sort((a, b) => {
+              const sa = Math.floor(Number(a.block_seq) || 0)
+              const sb = Math.floor(Number(b.block_seq) || 0)
+              if (sa !== sb) return sa - sb
+              return Math.floor(Number(a.list_order) || 0) - Math.floor(Number(b.list_order) || 0)
+            }),
+          )
           // Estoque atual fica conhecido na hora (evita max velho no campo de qtd)
           setCurrentStock((prev) => ({ ...prev, [prod.id]: stockQty }))
           toast.success(`Adicionada à maleta: ${prod.code}`)
-        }
-        if (targetBlock !== null) {
-          // A peça lida entra NAQUELE bloco (lista de IDs no registro do bloco).
-          try {
-            await deliveryBlocksService.addItemToBlock(resellerId, targetBlock, prod.id)
-            const recs = await deliveryBlocksService.listRecords(resellerId)
-            setBlockRecords(recs)
-            // Reordena a lista para ficar coerente com as piece_ids dos blocos
-            // (a fronteira do bloco alvo ganhou a nova peça sem divisor extra).
-            setDraftItems((prev) => orderDraftsByBlocks(prev, recs))
-          } catch (err) {
-            console.error('Erro ao adicionar a peça ao bloco:', err)
-            toast.error('A peça entrou na maleta, mas falhou ao entrar no bloco. Tente reler.')
-          }
         }
         void ensureCategoryNames([prod])
         setScanAlert(null)
@@ -538,44 +457,18 @@ export default function ResellerDeliveryPage() {
         return 'failed'
       }
     },
-    [draftItems, resellerId, blockRecords, orderDraftsByBlocks, ensureCategoryNames],
-  )
-
-  // ---------------------------------------------------------------------
-  // Blocos acompanham as peças: remover da maleta tira do bloco também
-  // ---------------------------------------------------------------------
-  const syncBlocksAfterRemoval = useCallback(
-    async (productId: string, removedQty: number, itemIndex: number) => {
-      if (!resellerId || blocksState.closedBlocks.length === 0) return
-      try {
-        const loc = locateBlockForItem(blockRecords, draftItems, itemIndex)
-        if (loc.blockIndex === null) return
-        await deliveryBlocksService.removeItemPiece(
-          resellerId,
-          loc.blockIndex,
-          productId,
-          draftItemIds,
-        )
-        setBlockRecords(await deliveryBlocksService.listRecords(resellerId))
-      } catch (err) {
-        console.error('Erro ao atualizar o bloco após remoção da peça:', err)
-        toast.error('A peça saiu da maleta, mas falhou ao atualizar o bloco no PocketBase.')
-      }
-    },
-    [blocksState, blockRecords, resellerId, draftItems, draftItemIds],
+    [draftItems, resellerId, ensureCategoryNames],
   )
 
   const removeDraftItem = async (draftId: string) => {
-    const removedIndex = draftItems.findIndex((it) => it.id === draftId)
-    if (removedIndex < 0) return
-    const removed = draftItems[removedIndex]
+    const removed = draftItems.find((it) => it.id === draftId)
+    if (!removed) return
     setDraftItems((prev) => prev.filter((it) => it.id !== draftId))
     try {
       await deliveryDraftService.remove(draftId)
-      await syncBlocksAfterRemoval(removed.product?.id || '', removed.quantity, removedIndex)
     } catch {
       toast.error('Falha ao remover o item do rascunho salvo.')
-      if (removed) setDraftItems((prev) => [removed, ...prev.filter((it) => it.id !== draftId)])
+      if (removed) setDraftItems((prev) => [...prev, removed])
     }
   }
 
@@ -590,7 +483,7 @@ export default function ResellerDeliveryPage() {
       prev.map((it) => (it.id === draftId ? { ...it, quantity: safeQty } : it)),
     )
     try {
-      await deliveryDraftService.updateQuantity(draftId, safeQty)
+      await deliveryDraftService.update(draftId, { quantity: safeQty })
     } catch {
       toast.error('Falha ao atualizar a quantidade no rascunho salvo.')
     }
@@ -672,14 +565,12 @@ export default function ResellerDeliveryPage() {
           soundPlayed = true
           return false
         }
-        const result = await addProductToBasket(found, targetBlockRef.current, true)
+        const result = await addProductToBasket(found, true)
         const added = result !== 'failed'
-        setTargetBlockIndex(null)
+        setTargetBlockSeq(null)
         if (!soundPlayed) {
           // Categoria igual ao /estoque na voz (não a primeira categoria do link,
           // que pode ser o metal): busca no cliente quando o produto vem sem expand.
-          // Buscada quando o switch "Categoria e nome" OU "Valor" está ligado (a
-          // fala de valor usa found apenas; a categoria só entra na voz de nome).
           let category: { tipo: string; material: string } | null = null
           if (audioFlagsRef.current.name || audioFlagsRef.current.value) {
             category = await fetchCategoryForProduct(found)
@@ -709,14 +600,14 @@ export default function ResellerDeliveryPage() {
         setIsProcessingScan(false)
       }
     },
-    [availableProducts, addProductToBasket],
+    [availableProducts, addProductToBasket, fetchCategoryForProduct],
   )
 
   // Marca o bloco-alvo da próxima leitura (USB, câmera ou digitação):
   // o cartão do bloco no quadro de totais é clicável e a peça lida a seguir
   // entra naquele bloco (ver addProductToBasket / processScan).
-  const handleBlockCardClick = useCallback((blockIndex: number) => {
-    setTargetBlockIndex((current) => (current === blockIndex ? null : blockIndex))
+  const handleBlockCardClick = useCallback((blockSeq: number | null) => {
+    setTargetBlockSeq((current) => (current === blockSeq ? null : blockSeq))
   }, [])
 
   // Fila de 1 slot: leitura durante consulta pendente não se perde
@@ -792,9 +683,8 @@ export default function ResellerDeliveryPage() {
     setIsSubmittingDelivery(true)
     try {
       // Retrato dos blocos (seq + IDs das peças) gravado NA maleta cadastrada,
-      // antes de os registros de bloco serem apagados na confirmação.
-      const blockRecords = await deliveryBlocksService.listRecords(resellerId)
-      const blocksSnapshot = buildDeliveryBlocksSnapshotFromRecords(blockRecords)
+      // construído a partir dos ITENS posicionados (v0.0.387).
+      const snapshot = buildDeliveryBlocksSnapshotFromItems(inStockDraftItems)
       const delivery = await resellerStockService.createDelivery({
         reseller_id: resellerId,
         items: inStockDraftItems.map((it) => ({
@@ -803,13 +693,14 @@ export default function ResellerDeliveryPage() {
           selling_price: it.selling_price,
         })),
         notes: deliveryNotes.trim() || undefined,
+        return_deadline: returnDeadline || undefined,
       })
       const deliveryId = delivery?.delivery_id
-      if (deliveryId && blocksSnapshot.length > 0) {
+      if (deliveryId && snapshot.length > 0) {
         try {
           await pb
             .collection('reseller_deliveries')
-            .update(deliveryId, { blocks_snapshot: blocksSnapshot })
+            .update(deliveryId, { blocks_snapshot: snapshot })
         } catch (err) {
           console.error('Erro ao gravar o retrato dos blocos na maleta:', err)
           toast.error('Entrega confirmada, mas o retrato dos blocos não ficou gravado na maleta.')
@@ -818,8 +709,8 @@ export default function ResellerDeliveryPage() {
       await deliveryDraftService.clear(resellerId)
       await deliveryBlocksService.clear(resellerId)
       setDraftItems([])
-      setBlockRecords([])
       setDeliveryNotes('')
+      setReturnDeadline(plusDaysIsoDate(30))
       toast.success('Entrega confirmada! Estoque geral debitado e posse da revendedora atualizada.')
       navigate('/revendedoras?reseller=' + encodeURIComponent(resellerId))
     } catch (err) {
@@ -831,28 +722,29 @@ export default function ResellerDeliveryPage() {
   }
 
   // ---------------------------------------------------------------------
-  // "Separar Bloco": fecha um bloco com as peças lançadas desde o último corte
+  // "Separar Bloco": fecha o bloco corrente (itens sem bloco viram o próximo)
   // ---------------------------------------------------------------------
   const handleSeparateBlock = async () => {
     if (!resellerId || isCreatingBlock) return
-    const piecesSinceLastCut = totalPieces - countClosedBlockPieces(blocksState)
-    if (piecesSinceLastCut <= 0) {
+    const openPieces = inStockDraftItems.filter((it) => Math.floor(Number(it.block_seq) || 0) <= 0)
+    const openPieceCount = openPieces.reduce((acc, it) => acc + it.quantity, 0)
+    if (openPieceCount <= 0) {
       toast.error('Nenhuma peça lançada desde o último bloco para separar.')
       return
     }
     setIsCreatingBlock(true)
     try {
-      // O bloco nasce com a LISTA de IDs das peças lançadas desde o último corte
-      // (em ordem: mais antigas primeiro, como foram lidas na maleta).
-      const pieceIds = draftItems
-        .slice()
-        .reverse()
-        .flatMap((it) => Array<string>(it.quantity).fill(it.product.id))
-      await deliveryBlocksService.addBlock(resellerId, pieceIds)
-      setBlockRecords(await deliveryBlocksService.listRecords(resellerId))
-      toast.success(
-        `Bloco #${blocksState.closedBlocks.length + 1} separado com ${pieceIds.length} peça(s). Clique no bloco para ler peças nele.`,
-      )
+      const seq = await deliveryBlocksService.closeCurrentBlock(resellerId)
+      if (seq > 0) {
+        setDraftItems((prev) =>
+          prev.map((it) =>
+            Math.floor(Number(it.block_seq) || 0) <= 0 ? { ...it, block_seq: seq } : it,
+          ),
+        )
+        toast.success(
+          `Bloco ${seq} separado com ${openPieceCount} peça(s). Clique no bloco para ler peças nele.`,
+        )
+      }
     } catch (err) {
       console.error('Erro ao separar bloco:', err)
       toast.error('Falha ao salvar o bloco no PocketBase. Tente novamente.')
@@ -890,7 +782,7 @@ export default function ResellerDeliveryPage() {
   // É SÓ exibição: a contagem é derivada do estado do rascunho
   // (totalPieces - peças já em blocos fechados), sem gravar nada novo.
   const openBlockPieces = Math.max(0, totalPieces - closedTotal)
-  const openBlockIndex = blocksState.closedBlocks.length // 0-based
+  const openBlockSeq = blocksState.closedBlocks.length + 1
   const showOpenBlockColumn = hasBlocks || openBlockPieces > 0 || totalPieces > 0
   const columnCount = blocksState.closedBlocks.length + (showOpenBlockColumn ? 1 : 0)
   const blocksSummary = (
@@ -925,11 +817,11 @@ export default function ResellerDeliveryPage() {
             ))}
             {showOpenBlockColumn ? (
               <th
-                key={`block-open-${openBlockIndex}`}
+                key={`block-open-${openBlockSeq}`}
                 title="Bloco em aberto — peças desde o último 'Separar Bloco'"
                 className="px-3 py-1 text-center text-[#8C8275] font-semibold border-b border-t border-dashed border-[#C6A664]/40 whitespace-nowrap"
               >
-                bloco {openBlockIndex + 1} *
+                bloco {openBlockSeq} *
               </th>
             ) : (
               <th className="px-3 py-1 text-center text-[#8C8275] font-normal border-b border-t border-[#C6A664]/40">
@@ -947,11 +839,11 @@ export default function ResellerDeliveryPage() {
               >
                 <button
                   type="button"
-                  onClick={() => handleBlockCardClick(idx)}
-                  aria-pressed={targetBlockIndex === idx}
+                  onClick={() => handleBlockCardClick(idx + 1)}
+                  aria-pressed={targetBlockSeq === idx + 1}
                   aria-label={`Ler próximas peças no bloco ${idx + 1} (${pieces} peça(s))`}
                   className={`w-full h-full px-3 py-1 text-center text-[#2D2A26] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7A5C2E] ${
-                    targetBlockIndex === idx
+                    targetBlockSeq === idx + 1
                       ? 'bg-[#7A5C2E] text-white font-bold'
                       : 'hover:bg-[#F3EAD8]'
                   }`}
@@ -964,12 +856,12 @@ export default function ResellerDeliveryPage() {
               <td className="p-0 border-t border-dashed border-[#C6A664]/40 whitespace-nowrap">
                 <button
                   type="button"
-                  onClick={() => setTargetBlockIndex(null)}
-                  aria-pressed={targetBlockIndex === null}
-                  aria-label={`Ler próximas peças no bloco em aberto ${openBlockIndex + 1} (${openBlockPieces} peça(s))`}
+                  onClick={() => setTargetBlockSeq(null)}
+                  aria-pressed={targetBlockSeq === null}
+                  aria-label={`Ler próximas peças no bloco em aberto ${openBlockSeq} (${openBlockPieces} peça(s))`}
                   title="Bloco em aberto — leitura normal, sem bloco-alvo"
                   className={`w-full h-full px-3 py-1 text-center text-[#2D2A26] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7A5C2E] ${
-                    targetBlockIndex === null
+                    targetBlockSeq === null
                       ? 'bg-[#7A5C2E] text-white font-bold'
                       : 'hover:bg-[#F3EAD8]'
                   }`}
@@ -1192,7 +1084,7 @@ export default function ResellerDeliveryPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => void addProductToBasket(prod, targetBlockRef.current)}
+                      onClick={() => void addProductToBasket(prod, targetBlockSeqRef.current !== null)}
                       className="text-xs border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8] h-8 px-2.5 shrink-0"
                     >
                       Adicionar
@@ -1247,7 +1139,7 @@ export default function ResellerDeliveryPage() {
           </Card>
         </div>
 
-        {/* Coluna direita: MALETA (mais recente primeiro, salva no PocketBase) */}
+        {/* Coluna direita: MALETA (na ordem salva, list_order por bloco) */}
         <div className="lg:col-span-5">
           <Card className="border-[#C6A664]/60 bg-white lg:sticky lg:top-6">
             <CardHeader className="pb-3 border-b border-[#E5DFD5] bg-[#F3EAD8]/40">
@@ -1259,7 +1151,7 @@ export default function ResellerDeliveryPage() {
               </div>
               <p className="text-[11px] text-[#6B655E]">
                 Cada peça incluída é salva automaticamente no PocketBase — a lista aparece em
-                qualquer dispositivo desta revendedora.
+                qualquer dispositivo desta revendedora, exatamente como salva.
               </p>
             </CardHeader>
             <CardContent className="p-4 space-y-4">
@@ -1361,26 +1253,25 @@ export default function ResellerDeliveryPage() {
                   )}
                   <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
                     {inStockDraftItems.map((it, idx) => {
-                      // Blocos mais recentes ficam no TOPO da lista (mais recente primeiro)
-                      const loc = locateBlockForItem(blockRecords, inStockDraftItems, idx)
-                      const blockPieces =
-                        loc.blockIndex !== null ? blocksState.closedBlocks[loc.blockIndex] : null
-                      const isBlockStart =
-                        blockPieces !== null &&
-                        (idx === 0 ||
-                          locateBlockForItem(blockRecords, draftItems, idx - 1).blockIndex !==
-                            loc.blockIndex)
+                      // A ordem SALVA é a da lista (list_order): a divisória do bloco
+                      // aparece quando o block_seq muda de um item para o próximo.
+                      const seq = Math.max(0, Math.floor(Number(it.block_seq) || 0))
+                      const prevSeq =
+                        idx > 0
+                          ? Math.max(0, Math.floor(Number(inStockDraftItems[idx - 1].block_seq) || 0))
+                          : -1
+                      const isBlockStart = seq > 0 && seq !== prevSeq
                       return (
                         <Fragment key={it.id}>
                           {isBlockStart && (
                             <div
                               className="flex items-center gap-2 py-1"
                               role="separator"
-                              aria-label={`Início do ${blockDividerLabel(loc.blockIndex!, blockPieces!)} da maleta`}
+                              aria-label={`Início do Bloco ${seq} da maleta`}
                             >
                               <span className="h-px flex-1 bg-[#C6A664]/60" />
                               <span className="text-[10px] font-bold uppercase tracking-wide text-[#7A5C2E] bg-[#F3EAD8] border border-[#C6A664]/50 rounded-full px-2.5 py-0.5 whitespace-nowrap">
-                                {blockDividerLabel(loc.blockIndex!, blockPieces!)}
+                                {blockDividerLabel(seq, ...)}
                               </span>
                               <span className="h-px flex-1 bg-[#C6A664]/60" />
                             </div>
@@ -1437,6 +1328,21 @@ export default function ResellerDeliveryPage() {
                 </>
               )}
 
+              {/* Prazo de devolução da maleta (v0.0.387) */}
+              <div>
+                <Label htmlFor="return-deadline" className="text-xs text-[#6B655E]">
+                  Prazo de devolução:
+                </Label>
+                <Input
+                  id="return-deadline"
+                  type="date"
+                  value={returnDeadline}
+                  onChange={(e) => setReturnDeadline(e.target.value)}
+                  min={todayLocalIsoDate()}
+                  className="text-xs mt-1"
+                />
+              </div>
+
               <div className="p-3 bg-[#F3EAD8]/40 rounded-xl border border-[#C6A664]/40 space-y-1 text-xs">
                 <div className="flex justify-between text-[#6B655E]">
                   <span>Total de Peças:</span>
@@ -1448,6 +1354,12 @@ export default function ResellerDeliveryPage() {
                     {formatCurrency(totalValue)}
                   </strong>
                 </div>
+                {returnDeadline ? (
+                  <div className="flex justify-between text-[#6B655E]">
+                    <span>Prazo de Devolução:</span>
+                    <strong className="text-[#2D2A26]">{formatDate(returnDeadline)}</strong>
+                  </div>
+                ) : null}
               </div>
 
               <div>

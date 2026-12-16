@@ -1,110 +1,95 @@
 import pb from '@/lib/pocketbase/client'
-import { Product } from '@/types'
+import type { ResellerDelivery } from '@/types'
 
 /**
- * Rascunho da maleta em montagem (montagem da entrega) — persistência em tempo
- * real no PocketBase. Um registro por item na coleção `reseller_delivery_drafts`
- * (criada na migração 20261126130002). Regras de acesso da coleção: o usuário só
- * lista/altera os próprios rascunhos (owner = auth). Assim, abrir a página em
- * outro dispositivo mostra a mesma lista, sem clicar em salvar.
- *
- * Cada linha guarda `product_json` (snapshot do produto na hora da inclusão, com
- * foto/código/preço/estoque) para que a lista seja reconstruída fielmente mesmo
- * se o produto mudar depois.
+ * Rascunho da maleta (v0.0.387): `list` retorna os itens com a posição gravada
+ * (`block_seq`/`list_order`), ordenados por `list_order` — a lista aparece
+ * exatamente como salva, sem recálculo.
  */
-
 export interface DraftBasketItem {
-  id: string // id do registro do rascunho no PocketBase
-  product: Product
-  quantity: number
-  selling_price: number
-}
-
-interface DraftRecord {
   id: string
+  reseller: string
   product_id: string
-  variation_id?: string
   quantity: number
   selling_price?: number
-  product_json: Product | string
-  added_seq?: number
+  /** Número do bloco (1-based); 0/vazio = fora de bloco (bloco corrente). */
+  block_seq?: number
+  /** Posição explícita na lista (1-based). */
+  list_order?: number
+  variation_id?: string
+  variation_sku?: string
+  code?: string
+  created?: string
   updated?: string
 }
 
-function parseProductJson(raw: DraftRecord['product_json']): Product | null {
-  if (!raw) return null
-  if (typeof raw === 'string') {
-    try {
-      return JSON.parse(raw) as Product
-    } catch {
-      return null
-    }
-  }
-  return raw
-}
-
 export const deliveryDraftService = {
-  /** Lista os rascunhos da revendedora para o usuário logado (mais recentes primeiro). */
+  /** Itens do rascunho da revendedora, na ordem salva (list_order). */
   async list(resellerId: string): Promise<DraftBasketItem[]> {
-    const records = await pb.collection('reseller_delivery_drafts').getFullList<DraftRecord>({
+    if (!resellerId) return []
+    const records = await pb.collection('reseller_delivery_drafts').getFullList<DraftBasketItem>({
       filter: `reseller = '${resellerId}'`,
-      sort: '-created',
+      sort: 'list_order',
     })
-    const items: DraftBasketItem[] = []
-    for (const rec of records) {
-      const product = parseProductJson(rec.product_json)
-      if (!product?.id) continue
-      items.push({
-        id: rec.id,
-        product,
-        quantity: Number(rec.quantity) || 1,
-        selling_price: Number(rec.selling_price) || product.selling_price || 0,
-      })
-    }
-    return items
+    return Array.isArray(records) ? records : []
   },
 
-  /** Adiciona (ou incrementa) um item no rascunho. Sem botão salvar: grava na hora. */
+  /** Adiciona um item ao rascunho (com posição explícita). */
   async add(
     resellerId: string,
-    product: Product,
-    quantity: number,
-    sellingPrice: number,
+    item: {
+      product_id: string
+      quantity: number
+      selling_price?: number
+      block_seq?: number
+      list_order?: number
+      variation_id?: string
+      variation_sku?: string
+      code?: string
+    },
   ): Promise<DraftBasketItem> {
-    const created = await pb.collection('reseller_delivery_drafts').create<DraftRecord>({
+    const record = await pb.collection('reseller_delivery_drafts').create<DraftBasketItem>({
       reseller: resellerId,
-      owner: pb.authStore.record?.id,
-      product_id: product.id,
-      variation_id: product.selected_variation_id || '',
-      quantity,
-      selling_price: sellingPrice,
-      product_json: JSON.stringify(product),
-      added_seq: Date.now(),
+      product_id: item.product_id,
+      quantity: item.quantity,
+      selling_price: item.selling_price || 0,
+      block_seq: item.block_seq || 0,
+      list_order: item.list_order || 0,
+      variation_id: item.variation_id || '',
+      variation_sku: item.variation_sku || '',
+      code: item.code || '',
     })
-    return {
-      id: created.id,
-      product,
-      quantity,
-      selling_price: sellingPrice,
-    }
+    return record
   },
 
-  async updateQuantity(draftId: string, quantity: number) {
-    await pb.collection('reseller_delivery_drafts').update(draftId, { quantity })
+  /** Atualiza quantidade (e posição, se informada) de um item do rascunho. */
+  async update(
+    id: string,
+    data: Partial<Pick<DraftBasketItem, 'quantity' | 'block_seq' | 'list_order' | 'selling_price'>>,
+  ): Promise<DraftBasketItem> {
+    return pb.collection('reseller_delivery_drafts').update<DraftBasketItem>(id, data)
   },
 
-  async remove(draftId: string) {
-    await pb.collection('reseller_delivery_drafts').delete(draftId)
+  /** Remove um item do rascunho. */
+  async remove(id: string): Promise<void> {
+    await pb.collection('reseller_delivery_drafts').delete(id)
   },
 
-  /** Apaga todos os rascunhos da revendedora p/ o usuário logado (entrega concluída). */
-  async clear(resellerId: string) {
-    const records = await pb.collection('reseller_delivery_drafts').getFullList<DraftRecord>({
+  /** Apaga todo o rascunho da revendedora (entrega concluída). */
+  async clear(resellerId: string): Promise<void> {
+    if (!resellerId) return
+    const records = await pb.collection('reseller_delivery_drafts').getFullList<DraftBasketItem>({
       filter: `reseller = '${resellerId}'`,
-      fields: 'id',
     })
-    for (const rec of records) {
-      await pb.collection('reseller_delivery_drafts').delete(rec.id)
+    for (const r of records || []) {
+      await pb.collection('reseller_delivery_drafts').delete(r.id)
     }
+  },
+
+  /** Salva o prazo de devolução numa entrega (maleta). */
+  async saveReturnDeadline(deliveryId: string, returnDeadline: string): Promise<ResellerDelivery> {
+    return pb
+      .collection('reseller_deliveries')
+      .update<ResellerDelivery>(deliveryId, { return_deadline: returnDeadline })
   },
 }
