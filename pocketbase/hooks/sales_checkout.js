@@ -1,62 +1,7 @@
-// Helpers de pagamento múltiplo + fiado (Lote 2, v0.0.392). JSVM: sem spread.
-function normalizeSalePayments(rawPayments, fallbackMethod, total) {
-  const list = []
-  if (rawPayments && rawPayments.length > 0) {
-    for (let i = 0; i < rawPayments.length; i++) {
-      const p = rawPayments[i]
-      const amount = Math.max(0, Math.round((parseFloat(p.amount) || 0) * 100) / 100)
-      if (amount <= 0) continue
-      list.push({
-        method: p.method || fallbackMethod || 'pix',
-        amount: amount,
-        notes: p.notes || '',
-      })
-    }
-  }
-  if (list.length === 0 && fallbackMethod) {
-    list.push({ method: fallbackMethod, amount: total, notes: '' })
-  }
-  return list
-}
-
-function paymentsTotal(list) {
-  let sum = 0
-  for (let i = 0; i < list.length; i++) sum += list[i].amount
-  return Math.round(sum * 100) / 100
-}
-
-// Log de saída de estoque em stock_movements (vendas não tocam products.quantity
-// quando vêm de posse de revendedora — nessas não há log de estoque físico).
-function logSaleStockMovements(txApp, items, operadorId, saleCode) {
-  const movementsCol = txApp.findCollectionByNameOrId('stock_movements')
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i]
-    try {
-      if (item.stock_origin === 'reseller') continue
-      const productId = item.product_id
-      if (!productId) continue
-      const prod = txApp.findRecordById('products', productId)
-      const prev = prod.getInt('quantity') || 0
-      const qty = parseInt(item.quantity, 10) || 0
-      if (qty <= 0) continue
-      const next = prev + qty
-      const mov = new Record(movementsCol)
-      mov.set('product', productId)
-      mov.set('tipo', 'saida')
-      mov.set('quantidade_anterior', prev)
-      mov.set('quantidade_nova', next)
-      mov.set('diferenca', qty)
-      mov.set('origem', 'venda_pdv')
-      if (operadorId) mov.set('operador', operadorId)
-      mov.set('observacao', 'Venda ' + saleCode)
-      txApp.save(mov)
-    } catch (err) {
-      console.log('stock_movements venda: falha no log: ' + err)
-    }
-  }
-}
-
 // Hook for atomic sale completion and inventory deduction
+// Lote 2 (v0.0.393): lógica de pagamentos múltiplos/fiado e de log de estoque
+// INLINE no corpo do callback — a JSVM do Skip Cloud não permite referenciar
+// declarações de nível superior dentro de callbacks.
 routerAdd(
   'POST',
   '/backend/v1/sales/checkout',
@@ -276,8 +221,26 @@ routerAdd(
         // Lote 2 (v0.0.392): múltiplos pagamentos + fiado (saldo pendente).
         // `payments` opcional: [{ method, amount, notes }]; sem lista, o total
         // é atribuído à forma `payment_method` (comportamento anterior).
-        const payments = normalizeSalePayments(rawPayments, payment_method, total)
-        const paid = paymentsTotal(payments)
+        // Lógica INLINE (JSVM sem helpers de nível superior).
+        const payments = []
+        if (rawPayments && rawPayments.length > 0) {
+          for (let pi = 0; pi < rawPayments.length; pi++) {
+            const pay = rawPayments[pi]
+            const payAmount = Math.max(0, Math.round((parseFloat(pay.amount) || 0) * 100) / 100)
+            if (payAmount <= 0) continue
+            payments.push({
+              method: pay.method || payment_method || 'pix',
+              amount: payAmount,
+              notes: pay.notes || '',
+            })
+          }
+        }
+        if (payments.length === 0 && payment_method) {
+          payments.push({ method: payment_method, amount: total, notes: '' })
+        }
+        let paidSum = 0
+        for (let pi = 0; pi < payments.length; pi++) paidSum += payments[pi].amount
+        const paid = Math.round(paidSum * 100) / 100
         const pending = Math.round((total - paid) * 100) / 100
         if (pending > 0 && !customer_id) {
           throw new Error('Venda com saldo pendente (fiado) exige cliente cadastrado.')
@@ -290,7 +253,35 @@ routerAdd(
           saleRec.set('fiado_due_date', body.fiado_due_date || null)
         }
 
-        logSaleStockMovements(txApp, items, authUser.id, saleRec.getString('code') || saleCode)
+        // Log de saída de estoque em stock_movements (INLINE). Vendas não tocam
+        // products.quantity quando vêm de posse de revendedora — nessas não há
+        // log de estoque físico.
+        const saleLogCode = saleRec.getString('code') || saleCode
+        const movementsCol = txApp.findCollectionByNameOrId('stock_movements')
+        for (let mi = 0; mi < items.length; mi++) {
+          const mvItem = items[mi]
+          try {
+            if (mvItem.stock_origin === 'reseller') continue
+            const mvProductId = mvItem.product_id
+            if (!mvProductId) continue
+            const mvProd = txApp.findRecordById('products', mvProductId)
+            const mvPrev = mvProd.getInt('quantity') || 0
+            const mvQty = parseInt(mvItem.quantity, 10) || 0
+            if (mvQty <= 0) continue
+            const mov = new Record(movementsCol)
+            mov.set('product', mvProductId)
+            mov.set('tipo', 'saida')
+            mov.set('quantidade_anterior', mvPrev)
+            mov.set('quantidade_nova', mvPrev + mvQty)
+            mov.set('diferenca', mvQty)
+            mov.set('origem', 'venda_pdv')
+            mov.set('operador', authUser.id)
+            mov.set('observacao', 'Venda ' + saleLogCode)
+            txApp.save(mov)
+          } catch (movErr) {
+            console.log('stock_movements venda: falha no log: ' + movErr)
+          }
+        }
 
         txApp.save(saleRec)
         finalSaleRecord = saleRec
