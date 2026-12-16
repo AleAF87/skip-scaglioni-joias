@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Printer, X, Save, Package } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { ResellerDelivery, AppSettings } from '@/types'
+import { ResellerDelivery, ResellerDeliveryItem, AppSettings } from '@/types'
 import {
   formatCurrency,
   formatDateTime,
@@ -215,16 +215,40 @@ export const DeliveryConsignmentTermModal: React.FC<DeliveryConsignmentTermModal
 
   const reseller = delivery?.expand?.reseller
 
-  // Divisões de bloco a partir do retrato gravado na maleta (maletas antigas,
-  // sem blocks_snapshot, imprimem como antes — retrocompatível).
-  const blockDivisions = useMemo(
-    () =>
-      getDeliveryBlocksSnapshot(delivery).map((b) => ({
-        seq: b.seq,
-        pieces: b.piece_ids.length,
-      })),
-    [delivery],
-  )
+  // v0.0.391 — o termo imprime com as divisões dos blocos a partir do retrato
+  // gravado na maleta: grupos de linhas na ordem dos blocos, cada um precedido
+  // pela linha separadora "Bloco N". Maletas antigas (sem blocks_snapshot) ou
+  // peças fora de bloco imprimem como antes — retrocompatível.
+  const { groupedRows, blockDivisions } = useMemo(() => {
+    const snapshot = getDeliveryBlocksSnapshot(delivery)
+    if (snapshot.length === 0) {
+      return {
+        groupedRows: items.map((item) => ({ item, blockSeq: 0 })),
+        blockDivisions: [] as Array<{ seq: number; pieces: number }>,
+      }
+    }
+    const blockSeqOf = new Map<string, number>()
+    for (const b of snapshot) {
+      for (const pid of b.piece_ids) {
+        if (!blockSeqOf.has(pid)) blockSeqOf.set(pid, b.seq)
+      }
+    }
+    const rows: Array<{ item: ResellerDeliveryItem; blockSeq: number; order: number }> = []
+    items.forEach((it, idx) => {
+      if (!it) return
+      rows.push({ item: it, blockSeq: blockSeqOf.get(it.product_id) || 0, order: idx })
+    })
+    rows.sort((a, b) => {
+      const sa = a.blockSeq || Number.MAX_SAFE_INTEGER
+      const sb = b.blockSeq || Number.MAX_SAFE_INTEGER
+      if (sa !== sb) return sa - sb
+      return (a.order ?? 0) - (b.order ?? 0)
+    })
+    return {
+      groupedRows: rows,
+      blockDivisions: snapshot.map((b) => ({ seq: b.seq, pieces: b.piece_ids.length })),
+    }
+  }, [delivery, items])
 
   const handleSave = async () => {
     if (!delivery || saving) return
@@ -441,7 +465,7 @@ export const DeliveryConsignmentTermModal: React.FC<DeliveryConsignmentTermModal
                   <th className="p-2 text-center">Qtde</th>
                   <th className="p-2 text-right">Vlr unit.</th>
                   <th className="p-2 text-right">Subtotal</th>
-                  <th className="p-2 text-center w-12">Entregue</th>
+                  <th className="p-2 text-center w-12">Conferido</th>
                 </tr>
               </thead>
               <tbody>
@@ -452,45 +476,60 @@ export const DeliveryConsignmentTermModal: React.FC<DeliveryConsignmentTermModal
                     </td>
                   </tr>
                 ) : (
-                  items.map((item, index) => {
+                  groupedRows.map(({ item, blockSeq }, index) => {
                     const photo = productPhoto(item?.product_id, item?.variation_id)
                     // sem foto: célula discreta "Sem foto" (nunca bloqueia o termo)
+                    const prevSeq = index > 0 ? groupedRows[index - 1].blockSeq : 0
+                    const showBlockHeader = blockSeq > 0 && (index === 0 || prevSeq !== blockSeq)
                     return (
-                      <tr
-                        key={`${item?.product_id || 'item'}-${index}`}
-                        className="border-b border-[#E5DFD5] break-inside-avoid"
-                      >
-                        <td className="p-1.5 text-center align-middle">
-                          {photo ? (
-                            <img
-                              src={photo}
-                              alt={item?.description || 'Produto da entrega'}
-                              width={36}
-                              height={36}
-                              loading="lazy"
-                              className="w-9 h-9 object-cover rounded border border-[#E5DFD5] mx-auto bg-white"
-                            />
-                          ) : (
-                            <span className="text-[9px] text-[#B0A99E] italic">Sem foto</span>
-                          )}
-                        </td>
-                        <td className="p-2 font-medium align-middle">{item?.description || '—'}</td>
-                        <td className="p-2 font-mono align-middle">{item?.code || '—'}</td>
-                        <td className="p-2 align-middle">{item?.variation_sku || '—'}</td>
-                        <td className="p-2 text-center align-middle font-semibold">
-                          {item?.quantity ?? 0}
-                        </td>
-                        <td className="p-2 text-right align-middle">
-                          {formatCurrency(item?.selling_price)}
-                        </td>
-                        <td className="p-2 text-right align-middle font-semibold">
-                          {formatCurrency(
-                            item?.subtotal ??
-                              (Number(item?.quantity) || 0) * (Number(item?.selling_price) || 0),
-                          )}
-                        </td>
-                        <td className="p-2 text-center align-middle text-base text-[#7A5C2E]">☐</td>
-                      </tr>
+                      <React.Fragment key={`${item?.product_id || 'item'}-${index}`}>
+                        {showBlockHeader && (
+                          <tr className="break-inside-avoid">
+                            <td
+                              colSpan={8}
+                              className="p-1 text-[10px] uppercase tracking-widest text-[#7A5C2E] font-bold border-b border-[#7A5C2E]/40 bg-[#FDFBF7]"
+                            >
+                              Bloco {blockSeq}
+                            </td>
+                          </tr>
+                        )}
+                        <tr className="border-b border-[#E5DFD5] break-inside-avoid">
+                          <td className="p-1.5 text-center align-middle">
+                            {photo ? (
+                              <img
+                                src={photo}
+                                alt={item?.description || 'Produto da entrega'}
+                                width={36}
+                                height={36}
+                                loading="lazy"
+                                className="w-9 h-9 object-cover rounded border border-[#E5DFD5] mx-auto bg-white"
+                              />
+                            ) : (
+                              <span className="text-[9px] text-[#B0A99E] italic">Sem foto</span>
+                            )}
+                          </td>
+                          <td className="p-2 font-medium align-middle">
+                            {item?.description || '—'}
+                          </td>
+                          <td className="p-2 font-mono align-middle">{item?.code || '—'}</td>
+                          <td className="p-2 align-middle">{item?.variation_sku || '—'}</td>
+                          <td className="p-2 text-center align-middle font-semibold">
+                            {item?.quantity ?? 0}
+                          </td>
+                          <td className="p-2 text-right align-middle">
+                            {formatCurrency(item?.selling_price)}
+                          </td>
+                          <td className="p-2 text-right align-middle font-semibold">
+                            {formatCurrency(
+                              item?.subtotal ??
+                                (Number(item?.quantity) || 0) * (Number(item?.selling_price) || 0),
+                            )}
+                          </td>
+                          <td className="p-2 text-center align-middle text-base text-[#7A5C2E]">
+                            ☐
+                          </td>
+                        </tr>
+                      </React.Fragment>
                     )
                   })
                 )}

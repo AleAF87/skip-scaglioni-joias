@@ -8,8 +8,8 @@ import {
   Search,
   Plus,
   FileText,
-  ClipboardList,
   DollarSign,
+  CalendarClock,
   Package,
   ArrowLeft,
   AlertCircle,
@@ -48,7 +48,7 @@ import { Label } from '@/components/ui/label'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { DeliveryConsignmentTermModal } from '@/components/DeliveryConsignmentTermModal'
-import { PickingListModal } from '@/components/PickingListModal'
+import { DeliveryDeadlinesBoard } from '@/components/resellers/DeliveryDeadlinesBoard'
 import { ImageLightbox } from '@/components/ImageLightbox'
 import { ResellerFinancialContent } from '@/pages/ResellerFinancial'
 import { ResellerReturnsIssuesContent } from '@/pages/ResellerReturnsAndIssues'
@@ -69,6 +69,8 @@ export default function ResellersUnifiedPage() {
 
   // Overview metrics (all resellers)
   const [allStockItems, setAllStockItems] = useState<ResellerStockItem[]>([])
+  // v0.0.391: entregas (maletas) de TODAS as revendedoras, para o quadro de prazos
+  const [allDeliveries, setAllDeliveries] = useState<ResellerDelivery[]>([])
   const [isLoadingOverview, setIsLoadingOverview] = useState<boolean>(true)
   // v0.0.340: falha na carga das posses NÃO fica mais silenciosa (antes o catch
   // engolia o erro e a visão geral exibia zeros como se fossem dados reais).
@@ -95,8 +97,6 @@ export default function ResellersUnifiedPage() {
 
   // Termo de Recebimento de Maleta (romaneio): entrega selecionada para o modal de termo
   const [termDelivery, setTermDelivery] = useState<ResellerDelivery | null>(null)
-  // Lista de Separação (impressão à parte do Termo, com separadores de bloco)
-  const [pickingDelivery, setPickingDelivery] = useState<ResellerDelivery | null>(null)
 
   // Returns / Devoluções & Conferência State
   // (v0.0.172: o modal antigo de conferência foi removido — o fluxo completo vive
@@ -162,6 +162,9 @@ export default function ResellersUnifiedPage() {
         // Load all stock items for the overview
         try {
           const allStock = await resellerStockService.getAllResellerStockItems('')
+          // Maletas ainda em aberto (pending_signature/accepted) de todas as revendedoras
+          const allDels = await resellerStockService.getDeliveries({})
+          setAllDeliveries(allDels)
           setAllStockItems(allStock)
           setOverviewError(null)
         } catch (err) {
@@ -480,6 +483,9 @@ export default function ResellersUnifiedPage() {
             </button>
           )}
 
+          {/* Quadro de prazos de devolução das maletas (v0.0.391) */}
+          {canManage && <DeliveryDeadlinesBoard deliveries={allDeliveries} />}
+
           {/* Cards de Resumos no topo */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <Card className="border-[#E5DFD5] bg-white shadow-xs">
@@ -748,15 +754,6 @@ export default function ResellersUnifiedPage() {
                       </p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setPickingDelivery(del)}
-                        className="text-xs border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8] flex items-center gap-1.5"
-                      >
-                        <ClipboardList className="h-3.5 w-3.5" />
-                        Lista de Separação
-                      </Button>
                       <Button
                         variant="outline"
                         size="sm"
@@ -1079,13 +1076,6 @@ export default function ResellersUnifiedPage() {
         delivery={termDelivery}
         isOpen={termDelivery !== null}
         onClose={() => setTermDelivery(null)}
-      />
-
-      {/* MODAL: LISTA DE SEPARAÇÃO (impressão à parte, com separadores de bloco) */}
-      <PickingListModal
-        delivery={pickingDelivery}
-        isOpen={pickingDelivery !== null}
-        onClose={() => setPickingDelivery(null)}
       />
 
       {/* Lightbox de fotos dos produtos (visualização em tela cheia com navegação) */}
