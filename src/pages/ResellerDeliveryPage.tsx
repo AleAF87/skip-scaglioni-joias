@@ -26,6 +26,8 @@ import {
   buildBlocksStateFromItems,
   deliveryBlocksService,
   DeliveryBlocksState,
+  normalizeOrder,
+  normalizeSeq,
   PositionedDraftItem,
 } from '@/services/deliveryBlocksService'
 import { buildDeliveryBlocksSnapshotFromItems } from '@/lib/blocksSnapshot'
@@ -211,6 +213,31 @@ export default function ResellerDeliveryPage() {
     () => buildBlocksStateFromItems(draftItems),
     [draftItems],
   )
+
+  // v0.0.396 — Ordem de exibição da maleta: bloco corrente (MONTANDO, itens com
+  // block_seq 0) no TOPO; blocos anteriores em ordem DECRESCENTE (2 → 1); dentro
+  // de cada bloco, itens do mais RECENTE para o mais antigo (added_seq, com
+  // list_order como fallback dos itens antigos). Ao recarregar, confia no que
+  // está gravado — nenhuma reordenação automática de dados, só a ordenação de
+  // exibição derivada.
+  const sortedDraftItems: DraftBasketItem[] = useMemo(() => {
+    const blockGroup = (it: DraftBasketItem): number => {
+      const seq = normalizeSeq(it.block_seq)
+      return seq > 0 ? -seq : Number.MAX_SAFE_INTEGER
+    }
+    const withinBlock = (it: DraftBasketItem): number => {
+      const added = Math.floor(Number(it.added_seq) || 0)
+      const order = normalizeOrder(it.list_order)
+      const key = added > 0 ? added : order
+      return -key
+    }
+    return [...draftItems].sort((a, b) => {
+      const ga = blockGroup(a)
+      const gb = blockGroup(b)
+      if (ga !== gb) return ga - gb
+      return withinBlock(a) - withinBlock(b)
+    })
+  }, [draftItems])
 
   // Modal de conferência
   const [conferenceOpen, setConferenceOpen] = useState(false)
@@ -454,22 +481,28 @@ export default function ResellerDeliveryPage() {
             const located = await deliveryBlocksService.locateBlockForProduct(resellerId, prod.id)
             blockSeq = located || 0
           }
+          // Peça repetida (mesmo produto, sem bloco-alvo): bloco do 1º incluído.
+          // added_seq segue o bloco localizado (abaixo).
           const listOrder = await deliveryBlocksService.assignPosition(resellerId, blockSeq)
+          // v0.0.396 — added_seq = posição de INCLUSÃO dentro do bloco-alvo:
+          // maior added_seq (fallback list_order) já gravado NAQUELE bloco + 1.
+          // Calculado na hora da inclusão, sem reescrita em lote de outros itens.
+          const blockMates = draftItems.filter((it) => normalizeSeq(it.block_seq) === blockSeq)
+          const maxInBlock = blockMates.reduce((m, it) => {
+            const added = Math.floor(Number(it.added_seq) || 0)
+            const order = normalizeOrder(it.list_order)
+            return Math.max(m, added > 0 ? added : order)
+          }, 0)
+          const addedSeq = maxInBlock + 1
           const item = await deliveryDraftService.add(resellerId, {
             product_id: prod.id,
             quantity: 1,
             selling_price: prod.selling_price || 0,
             block_seq: blockSeq,
             list_order: listOrder,
+            added_seq: addedSeq,
           })
-          setDraftItems((prev) =>
-            [...prev, item].sort((a, b) => {
-              const sa = Math.floor(Number(a.block_seq) || 0)
-              const sb = Math.floor(Number(b.block_seq) || 0)
-              if (sa !== sb) return sa - sb
-              return Math.floor(Number(a.list_order) || 0) - Math.floor(Number(b.list_order) || 0)
-            }),
-          )
+          setDraftItems((prev) => [...prev, item])
           // Estoque atual fica conhecido na hora (evita max velho no campo de qtd)
           setCurrentStock((prev) => ({ ...prev, [prod.id]: stockQty }))
           toast.success(`Adicionada à maleta: ${prod.code}`)
@@ -680,17 +713,17 @@ export default function ResellerDeliveryPage() {
   // reavaliada em tempo real: ao repor o estoque, a peça volta automaticamente.
   const { inStockDraftItems, outOfStockDraftItems } = useMemo(() => {
     if (Object.keys(currentStock).length === 0) {
-      return { inStockDraftItems: draftItems, outOfStockDraftItems: [] as DraftBasketItem[] }
+      return { inStockDraftItems: sortedDraftItems, outOfStockDraftItems: [] as DraftBasketItem[] }
     }
     const inStock: DraftBasketItem[] = []
     const outOfStock: DraftBasketItem[] = []
-    for (const it of draftItems) {
+    for (const it of sortedDraftItems) {
       const cur = currentStock[it.product.id]
       if (cur !== undefined && cur <= 0) outOfStock.push(it)
       else inStock.push(it)
     }
     return { inStockDraftItems: inStock, outOfStockDraftItems: outOfStock }
-  }, [draftItems, currentStock])
+  }, [sortedDraftItems, currentStock])
 
   const totalPieces = useMemo(
     () => inStockDraftItems.reduce((acc, it) => acc + it.quantity, 0),
@@ -752,7 +785,7 @@ export default function ResellerDeliveryPage() {
   // ---------------------------------------------------------------------
   const handleSeparateBlock = async () => {
     if (!resellerId || isCreatingBlock) return
-    const openPieces = inStockDraftItems.filter((it) => Math.floor(Number(it.block_seq) || 0) <= 0)
+    const openPieces = inStockDraftItems.filter((it) => normalizeSeq(it.block_seq) <= 0)
     const openPieceCount = openPieces.reduce((acc, it) => acc + it.quantity, 0)
     if (openPieceCount <= 0) {
       toast.error('Nenhuma peça lançada desde o último bloco para separar.')

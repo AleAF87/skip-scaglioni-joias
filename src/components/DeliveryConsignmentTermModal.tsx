@@ -5,6 +5,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { ResellerDelivery, ResellerDeliveryItem, AppSettings } from '@/types'
 import {
   formatCurrency,
+  formatDate,
   formatDateTime,
   formatPhone,
   getProductDisplayPhoto,
@@ -446,6 +447,12 @@ export const DeliveryConsignmentTermModal: React.FC<DeliveryConsignmentTermModal
                   </>
                 )}
               </p>
+              {delivery?.return_deadline && (
+                <p>
+                  <span className="font-semibold text-[#7A5C2E]">Prazo de devolução:</span>{' '}
+                  <span className="font-bold">{formatDate(delivery.return_deadline)}</span>
+                </p>
+              )}
               {(reseller?.city || reseller?.state) && (
                 <p>
                   <span className="text-[#6B655E]">Cidade/UF:</span>{' '}
@@ -590,6 +597,12 @@ export const DeliveryConsignmentTermModal: React.FC<DeliveryConsignmentTermModal
                   {formatCurrency(totals.total)}
                 </span>
               </p>
+              {delivery?.return_deadline && (
+                <p>
+                  <span className="font-semibold text-[#7A5C2E]">Prazo de devolução:</span>{' '}
+                  <span className="font-bold">{formatDate(delivery.return_deadline)}</span>
+                </p>
+              )}
               <p className="text-[11.5px] text-[#2D2A26]">
                 <span className="font-semibold text-[#7A5C2E]">Valor por extenso:</span>{' '}
                 {valorPorExtenso(totals.total)}

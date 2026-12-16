@@ -51,6 +51,8 @@ export interface DraftBasketItem {
   block_seq?: number
   /** Posição explícita na lista (1-based). */
   list_order?: number
+  /** Ordem de inclusão DENTRO do bloco (1-based; 0 em registros antigos). */
+  added_seq?: number
   variation_id?: string
   variation_sku?: string
   code?: string
@@ -65,6 +67,7 @@ export interface AddDraftItemInput {
   selling_price?: number
   block_seq?: number
   list_order?: number
+  added_seq?: number
   variation_id?: string
   variation_sku?: string
   code?: string
@@ -85,6 +88,7 @@ function recordToItem(rec: Record<string, unknown>): DraftBasketItem {
     selling_price: rec.selling_price === undefined ? undefined : Number(rec.selling_price),
     block_seq: Number(rec.block_seq) || 0,
     list_order: Number(rec.list_order) || 0,
+    added_seq: Number(rec.added_seq) || 0,
     variation_id: typeof rec.variation_id === 'string' ? rec.variation_id : '',
     variation_sku: typeof rec.variation_sku === 'string' ? rec.variation_sku : '',
     code,
@@ -124,6 +128,7 @@ export const deliveryDraftService = {
       selling_price: item.selling_price || 0,
       block_seq: item.block_seq || 0,
       list_order: item.list_order || 0,
+      added_seq: item.added_seq || 0,
       variation_id: item.variation_id || '',
       variation_sku: item.variation_sku || '',
       code: item.code || snapshot.code || '',

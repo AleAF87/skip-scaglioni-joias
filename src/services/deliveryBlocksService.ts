@@ -1,5 +1,10 @@
 import pb from '@/lib/pocketbase/client'
 
+/** ID do usuário logado (a regra de criação da coleção exige `owner`). */
+function meId(): string {
+  return pb.authStore.record?.id || ''
+}
+
 /**
  * Blocos da maleta — modelo LISTA-RASCUNHO com posição explícita (v0.0.387).
  *
@@ -126,14 +131,43 @@ export const deliveryBlocksService = {
   /**
    * "Separar Bloco": todos os itens SEM bloco viram o bloco novo (seq =
    * último existente + 1). O próximo item inicia o bloco seguinte.
+   * Além de gravar o block_seq nos itens, cria o REGISTRO do bloco na coleção
+   * `delivery_blocks` ({ reseller, owner, seq, pieces, piece_ids }).
    */
-  async closeCurrentBlock(resellerId: string): Promise<number> {
+  async closeCurrentBlock(resellerId: string, resellerName = ''): Promise<number> {
     const items = await this.loadItems(resellerId)
     const unblocked = items.filter((it) => normalizeSeq(it?.block_seq) <= 0)
     if (unblocked.length === 0) return 0
     const nextSeq = items.reduce((m, it) => Math.max(m, normalizeSeq(it?.block_seq)), 0) + 1
     for (const it of unblocked) {
       await pb.collection('reseller_delivery_drafts').update(it.id, { block_seq: nextSeq })
+    }
+
+    // Registro do bloco na coleção delivery_blocks (piece_ids = id do produto × qty)
+    try {
+      const pieces = unblocked.reduce((acc, it) => acc + Math.max(1, it.quantity || 1), 0)
+      const pieceIds: string[] = []
+      const sorted = [...unblocked].sort(
+        (a, b) => normalizeOrder(a?.list_order) - normalizeOrder(b?.list_order),
+      )
+      for (const it of sorted) {
+        const pid = String(it?.product_id || '')
+        const qty = Math.max(1, it.quantity || 1)
+        for (let i = 0; i < qty; i++) {
+          if (pid) pieceIds.push(pid)
+        }
+      }
+      await pb.collection('delivery_blocks').create({
+        owner: meId(),
+        reseller: resellerId,
+        seq: nextSeq,
+        pieces,
+        piece_ids: pieceIds,
+      })
+      void resellerName
+    } catch (err) {
+      console.error('Erro ao criar o registro do bloco em delivery_blocks:', err)
+      throw err
     }
     return nextSeq
   },
