@@ -17,6 +17,7 @@ import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@/contexts/AuthContext'
 import { CleanupPreviewCard } from '@/components/imports/TecsonCleanupPreviewCard'
+import { AdrianaCleanupCard } from '@/components/imports/AdrianaCleanupCard'
 import { getProductDisplayPhoto } from '@/lib/formatters'
 import {
   parseTecsonCsv,
@@ -731,6 +732,7 @@ export default function ImportTecsonResellerPage() {
       <div className="space-y-2">
         <h2 className="text-lg font-semibold">5. Manutenção</h2>
         <CleanupPreviewCard role={user?.role} />
+        <AdrianaCleanupCard role={user?.role} />
       </div>
 
       {result && (

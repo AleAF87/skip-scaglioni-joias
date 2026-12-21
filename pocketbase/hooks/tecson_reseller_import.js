@@ -896,3 +896,123 @@ routerAdd(
   },
   $apis.requireAuth(),
 )
+
+// ─────────────────────────────────────────────────────────────────────────────
+// LIMPEZA PONTUAL (v0.0.400) — desfaz a importação Tecson revendedora feita em
+// 21/12/2026 entre 16:00:50 e 16:00:51 BRT (18:00:50 → 18:00:52 UTC) na
+// revendedora Adriana_de_Oliveira_Mattos (id j66i0tgsut4x8d9).
+//
+// O que faz (dentro de UMA transação):
+//   1. Apaga as posses de reseller_stock_items criadas na janela dessa
+//      revendedora (18 registros, todos quantity 1);
+//   2. Devolve qtde_inicial -= quantity em CADA produto dessas posses —
+//      a v0.0.397 somou a quantidade importada ao Estoque Inicial; todos os
+//      produtos já existiam antes (nenhum produto novo foi criado).
+//
+// O que NUNCA toca: posses de 28/11 (maleta em trabalho), estoque físico
+// (products.quantity), movimentações, vendas, outras revendedoras. Linhas
+// 17–18 (622134 VERDE, 501781 PRATA) foram bloqueadas pela trava "mesmo
+// saldo" — nada a reverter nelas (e a janela não as alcança).
+//
+// dry_run=true conta e classifica sem apagar nada. Protegido: superadmin/admin.
+// ─────────────────────────────────────────────────────────────────────────────
+routerAdd(
+  'POST',
+  '/backend/v1/tecson/reseller-import/cleanup-adriana-20261221',
+  (e) => {
+    const authUser = e.auth
+    if (!authUser) return e.json(401, { error: 'Não autorizado.' })
+
+    const role = authUser.getString('role')
+    if (role !== 'superadmin' && role !== 'admin') {
+      return e.json(403, { error: 'Apenas superadmin/admin podem executar a limpeza.' })
+    }
+
+    const RESELLER_ID = 'j66i0tgsut4x8d9'
+    const WIN_START = '2026-12-21 18:00:50.000Z'
+    const WIN_END = '2026-12-21 18:00:52.000Z'
+
+    const body = e.requestInfo().body || {}
+    const dryRun = !!body.dry_run
+
+    const response = {
+      success: false,
+      dry_run: dryRun,
+      reseller_id: RESELLER_ID,
+      window_start: WIN_START,
+      window_end: WIN_END,
+      stock_items_deleted: 0,
+      products_reverted: 0,
+      details: [],
+    }
+
+    try {
+      $app.runInTransaction((txApp) => {
+        const posses = txApp.findRecordsByFilter(
+          'reseller_stock_items',
+          "reseller = '" +
+            RESELLER_ID +
+            "' && created >= '" +
+            WIN_START +
+            "' && created < '" +
+            WIN_END +
+            "'",
+          'created',
+          200,
+          0,
+        )
+
+        for (let i = 0; i < posses.length; i++) {
+          const rec = posses[i]
+          const productId = rec.getString('product')
+          const qty = rec.getInt('quantity') || 1
+          let newInit = null
+          let productFound = false
+
+          // Devolve o Estoque Inicial (v0.0.397 somou qty na importação).
+          try {
+            const product = txApp.findRecordById('products', productId)
+            productFound = true
+            const curInit = product.getInt('qtde_inicial') || 0
+            newInit = Math.max(0, curInit - qty)
+            if (newInit !== curInit) {
+              product.set('qtde_inicial', newInit)
+              txApp.save(product)
+              response.products_reverted++
+            }
+          } catch (_) {
+            productFound = false
+          }
+
+          if (!dryRun) {
+            txApp.delete(rec)
+          }
+
+          response.stock_items_deleted++
+          response.details.push({
+            stock_item_id: rec.id,
+            product_id: productId,
+            quantity: qty,
+            qtde_inicial: newInit,
+            product_found: productFound,
+          })
+        }
+      })
+
+      response.success = true
+      console.log(
+        'tecson cleanup-adriana-20261221:',
+        response.stock_items_deleted,
+        'posses,',
+        response.products_reverted,
+        'produtos revertidos,',
+        dryRun ? 'dry_run (nada apagado)' : 'APAGADO',
+      )
+      return e.json(200, response)
+    } catch (err) {
+      console.log('tecson/cleanup-adriana erro:', err.message)
+      return e.json(400, { error: err.message || 'Falha na limpeza.' })
+    }
+  },
+  $apis.requireAuth(),
+)
