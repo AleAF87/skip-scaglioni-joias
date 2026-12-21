@@ -22,6 +22,14 @@
 //    produto entra sem foto e a URL externa fica em image_url como fallback
 //    (getProductDisplayPhoto prioriza photos).
 //  - Quantidade 0: NÃO cria posse nem altera estoque — só cadastro/mapeamento.
+//  - v0.0.397: ESTOQUE INICIAL (qtde_inicial) soma a quantidade importada.
+//    Produto existente: qtde_inicial = atual + quantidade (SOMA, nunca
+//    sobrescreve — idêntico ao importador de loja). Produto novo criado pela
+//    importação: qtde_inicial = quantidade importada (físico continua 0 e
+//    quantidade só na posse). Sem backfill retroativo. O aumento acontece
+//    junto da posse (importação efetiva): reimportar o MESMO saldo não soma
+//    de novo ("Já importado (mesmo saldo)" continua pulando tudo).
+//    Alerta de estoque mínimo acompanha (calculado de qtde_inicial).
 //  - v0.0.279 (BUG CORRIGIDO): dry_run=true executa SOMENTE a validação —
 //    nenhum save() é feito. Antes, a prévia gravava produtos/posses de verdade.
 //  - JSVM: cada handler roda isolado — tudo duplicado inline aqui.
@@ -403,6 +411,12 @@ routerAdd(
               })
               result.stock_items_updated++
               result.products_updated++
+              // v0.0.397 (prévia): informa a soma no Estoque Inicial.
+              try {
+                const curInit = outcome.product.getInt('qtde_inicial') || 0
+                result.skipped[result.skipped.length - 1].reason +=
+                  ' — Estoque Inicial ' + curInit + ' → ' + (curInit + qty)
+              } catch (_) {}
             } else {
               result.skipped.push({
                 line: line,
@@ -410,6 +424,12 @@ routerAdd(
                 barcode: entry.barcode_original,
                 reason: 'Prévia: posse nova de ' + qty + ' unidade(s)',
               })
+              // v0.0.397 (prévia): informa a soma no Estoque Inicial.
+              try {
+                const curInit = outcome.product.getInt('qtde_inicial') || 0
+                result.skipped[result.skipped.length - 1].reason +=
+                  ' — Estoque Inicial ' + curInit + ' → ' + (curInit + qty)
+              } catch (_) {}
               result.stock_items_created++
               result.products_updated++
             }
@@ -477,7 +497,9 @@ routerAdd(
             product.set('codigo_barras_tecson', entry.barcode_original)
             if (entry.cod_base) product.set('codigo_produto_tecson', entry.cod_base)
             product.set('quantity', 0)
-            product.set('qtde_inicial', 0)
+            // v0.0.397: produto novo → Estoque Inicial = quantidade importada
+            // (físico segue 0; quantidade fica só na posse da revendedora).
+            product.set('qtde_inicial', qty)
             product.set('qtde_loja_virtual', 0)
             product.set('publicar_no_ecommerce', false)
             product.set('estado_ativo_ecommerce', false)
@@ -611,7 +633,14 @@ routerAdd(
             rec.set('quantity', cur + qty)
             txApp.save(rec)
             result.stock_items_updated++
-            if (!isNew) result.products_updated++
+            // v0.0.397: Estoque Inicial SOMA a quantidade importada (nunca
+            // sobrescreve) — junto da posse, na importação efetiva.
+            if (!isNew) {
+              const curInit = product.getInt('qtde_inicial') || 0
+              product.set('qtde_inicial', curInit + qty)
+              txApp.save(product)
+              result.products_updated++
+            }
           } else {
             const colSi = txApp.findCollectionByNameOrId('reseller_stock_items')
             const rec = new Record(colSi)
@@ -621,7 +650,14 @@ routerAdd(
             if (row.selling_price) rec.set('selling_price', parseFloat(row.selling_price) || 0)
             txApp.save(rec)
             result.stock_items_created++
-            if (!isNew) result.products_updated++
+            // v0.0.397: produto existente ganhando posse NOVA também soma o
+            // Estoque Inicial (produto novo já gravou qtde_inicial = qty).
+            if (!isNew) {
+              const curInit = product.getInt('qtde_inicial') || 0
+              product.set('qtde_inicial', curInit + qty)
+              txApp.save(product)
+              result.products_updated++
+            }
           }
         }
       })
