@@ -94,6 +94,14 @@ export const salesService = {
     payment_method: string
     installments: number
     sale_id?: string
+    // Lote B (v0.0.398): múltiplos pagamentos + fiado (saldo pendente).
+    payments?: Array<{
+      method: 'pix' | 'cash' | 'credit_card' | 'debit_card'
+      amount: number
+      notes?: string
+    }>
+    // Vencimento do fiado (somente quando há saldo pendente)
+    fiado_due_date?: string
   }) {
     return pb.send<{
       success: boolean
@@ -104,6 +112,8 @@ export const salesService = {
       payment_method: string
       installments: number
       installment_value: number
+      paid_amount?: number
+      pending_amount?: number
     }>('/backend/v1/sales/checkout', {
       method: 'POST',
       body: JSON.stringify(payload),

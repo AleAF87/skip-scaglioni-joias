@@ -12,6 +12,14 @@ import {
 
 import { getProductBarcodeValue, isExactCodeMatch, matchesProductQuery } from '@/lib/barcodeSearch'
 import { BarcodeScannerModal } from '@/components/pos/BarcodeScannerModal'
+import {
+  usePaymentEntries,
+  PAYMENT_METHOD_LABELS,
+  formatPaymentEntry,
+  parseAmountInput,
+  round2,
+} from '@/hooks/usePaymentEntries'
+import { Wallet } from 'lucide-react'
 import { useMemo } from 'react'
 import { filterCustomersLive, getMaskedCustomerLabel } from '@/lib/customerSearch'
 import {
@@ -104,6 +112,9 @@ export default function PosSale() {
   const [installments, setInstallments] = useState<number>(1)
   const [discount, setDiscount] = useState<string>('0')
   const [discountPercent, setDiscountPercent] = useState<string>('0')
+
+  // Lote B (v0.0.398): fiado — vencimento (o usePaymentEntries vem depois do total)
+  const [fiadoDueDate, setFiadoDueDate] = useState<string>('')
 
   // Pending sales
   const [pendingSales, setPendingSales] = useState<Sale[]>([])
@@ -682,6 +693,9 @@ export default function PosSale() {
   const total = Math.round(Math.max(0, subtotal - discountVal) * 100) / 100
   const installmentValue = Math.round((total / installments) * 100) / 100
 
+  // Lote B (v0.0.398): pagamentos múltiplos + fiado (saldo pendente)
+  const paymentEntries = usePaymentEntries(total)
+
   // Sincronização bidirecional de desconto R$ e Percentual
   const isUpdatingDiscountRef = useRef(false)
 
@@ -924,6 +938,13 @@ export default function PosSale() {
       toast.error('O carrinho está vazio.')
       return
     }
+    // Fiado (saldo pendente) exige cliente cadastrado — mesma regra do hook do backend
+    if (paymentEntries.balance > 0 && !selectedCustomerId) {
+      toast.error(
+        'Venda com saldo pendente (fiado) exige cliente cadastrado. Selecione o cliente antes de concluir.',
+      )
+      return
+    }
 
     setIsProcessing(true)
     try {
@@ -943,6 +964,16 @@ export default function PosSale() {
         payment_method: paymentMethod,
         installments,
         sale_id: activePendingSaleId || undefined,
+        // Lote B (v0.0.398): múltiplos pagamentos + fiado
+        payments:
+          paymentEntries.hasEntries && paymentEntries.paid > 0
+            ? paymentEntries.payments.map((p) => ({
+                method: p.method,
+                amount: p.amount,
+                notes: p.notes || '',
+              }))
+            : undefined,
+        fiado_due_date: paymentEntries.balance > 0 && fiadoDueDate ? fiadoDueDate : undefined,
       })
 
       const completed = {
@@ -950,6 +981,10 @@ export default function PosSale() {
         items: cart,
         customer: customers.find((c) => c.id === selectedCustomerId) || null,
         date: new Date().toISOString(),
+        // Lote B (v0.0.398): pagamentos lançados + saldo pendente (fiado)
+        payments: paymentEntries.hasEntries ? paymentEntries.payments : [],
+        paid_amount: paymentEntries.hasEntries ? paymentEntries.paid : total,
+        pending_amount: paymentEntries.balance > 0 ? paymentEntries.balance : 0,
       }
       setCompletedSale(completed)
       const selectedCustomer = customers.find((c) => c.id === selectedCustomerId)
@@ -988,6 +1023,8 @@ export default function PosSale() {
     setDiscountPercent('0')
     setActivePendingSaleId(null)
     setActiveScreen('products')
+    paymentEntries.clear()
+    setFiadoDueDate('')
   }
 
   // Baixar o comprovante da venda como arquivo de texto
@@ -1011,6 +1048,15 @@ export default function PosSale() {
       `Pagamento: ${String(completedSale.payment_method).toUpperCase()}${
         completedSale.installments > 1 ? ` (${completedSale.installments}x)` : ''
       }`,
+      ...(Array.isArray(completedSale.payments) && completedSale.payments.length > 0
+        ? completedSale.payments.map(
+            (p: { method: string; amount: number }) =>
+              `  ${PAYMENT_METHOD_LABELS[p.method as keyof typeof PAYMENT_METHOD_LABELS] || p.method}: ${formatCurrency(p.amount)}`,
+          )
+        : []),
+      ...(completedSale.pending_amount > 0
+        ? [`Saldo pendente (fiado): ${formatCurrency(completedSale.pending_amount)}`]
+        : []),
       '',
       'Obrigado pela preferência!',
     ].filter(Boolean)
@@ -1817,6 +1863,167 @@ export default function PosSale() {
               )}
             </div>
 
+            {/* Lote B (v0.0.398): Múltiplos pagamentos + fiado */}
+            <div className="p-3.5 rounded-xl border border-[#C6A664]/50 bg-[#FDFBF7] space-y-3">
+              <div className="flex items-center justify-between">
+                <Label className="text-xs font-semibold text-[#6B655E] uppercase tracking-wider flex items-center gap-1.5">
+                  <Wallet className="h-3.5 w-3.5 text-[#7A5C2E]" />
+                  Pagamentos (opcional: lançar parte Pix, parte dinheiro…)
+                </Label>
+                {paymentEntries.hasEntries && (
+                  <button
+                    type="button"
+                    onClick={paymentEntries.clear}
+                    className="text-[10px] text-[#B3261E] hover:underline font-semibold"
+                  >
+                    Limpar todos
+                  </button>
+                )}
+              </div>
+
+              {/* Lançar novo pagamento */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2">
+                <div className="grid grid-cols-4 gap-1.5 flex-1">
+                  {(
+                    Object.keys(PAYMENT_METHOD_LABELS) as Array<keyof typeof PAYMENT_METHOD_LABELS>
+                  ).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => paymentEntries.setEntryMethod(m)}
+                      className={`p-2 rounded-lg border text-[10px] font-semibold transition-colors ${
+                        paymentEntries.entryMethod === m
+                          ? 'border-[#7A5C2E] bg-[#C6A664]/15 text-[#7A5C2E]'
+                          : 'border-[#E5DFD5] bg-white text-[#6B655E] hover:bg-[#F3EAD8]/50'
+                      }`}
+                    >
+                      {PAYMENT_METHOD_LABELS[m]}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-end gap-2">
+                  <div className="w-32">
+                    <Label htmlFor="payment-amount" className="text-[10px] text-[#6B655E]">
+                      Valor (R$)
+                    </Label>
+                    <Input
+                      id="payment-amount"
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="0,00"
+                      value={paymentEntries.entryAmount}
+                      onChange={(e) => paymentEntries.setEntryAmount(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          paymentEntries.addEntry()
+                        }
+                      }}
+                      className="h-9 text-right text-sm font-semibold border-[#E5DFD5]"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    onClick={() => paymentEntries.addEntry()}
+                    disabled={
+                      parseAmountInput(paymentEntries.entryAmount) <= 0 ||
+                      paymentEntries.remaining <= 0
+                    }
+                    className="h-9 bg-[#2E7D4F] hover:bg-[#256640] text-white text-xs font-semibold"
+                  >
+                    <Plus className="h-4 w-4 mr-1" />
+                    Lançar
+                  </Button>
+                  {paymentEntries.remaining > 0 && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() =>
+                        paymentEntries.setEntryAmount(
+                          paymentEntries.remaining.toFixed(2).replace('.', ','),
+                        )
+                      }
+                      className="h-9 border-[#7A5C2E] text-[#7A5C2E] hover:bg-[#F3EAD8] text-xs font-semibold"
+                    >
+                      Restante
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {/* Histórico de pagamentos lançados + saldo devedor */}
+              {paymentEntries.hasEntries && (
+                <div className="rounded-lg border border-[#E5DFD5] bg-white divide-y divide-[#E5DFD5]/60">
+                  {paymentEntries.payments.map((p, idx) => (
+                    <div
+                      key={`${p.method}-${idx}`}
+                      className="flex items-center justify-between px-3 py-1.5 text-xs"
+                    >
+                      <span className="flex items-center gap-2 text-[#2D2A26] font-medium">
+                        <span className="font-mono text-[10px] text-[#8C8275]">#{idx + 1}</span>
+                        {formatPaymentEntry(p)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => paymentEntries.removeEntry(idx)}
+                        className="p-1 text-[#8C8275] hover:text-[#B3261E] hover:bg-[#FEE2E2]/60 rounded transition-colors"
+                        aria-label={`Remover pagamento ${idx + 1}`}
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                  <div className="flex items-center justify-between px-3 py-2 text-xs bg-[#FDFBF7]">
+                    <span className="font-semibold text-[#6B655E]">
+                      Total pago:
+                      <span className="font-bold text-[#2E7D4F] ml-1">
+                        {formatCurrency(paymentEntries.paid)}
+                      </span>
+                    </span>
+                    <span
+                      className={`font-bold ${
+                        paymentEntries.balance > 0
+                          ? 'text-[#B26A00]'
+                          : paymentEntries.balance < 0
+                            ? 'text-[#B3261E]'
+                            : 'text-[#2E7D4F]'
+                      }`}
+                    >
+                      {paymentEntries.balance > 0
+                        ? `Saldo devedor: ${formatCurrency(paymentEntries.balance)}`
+                        : paymentEntries.balance < 0
+                          ? `Troco: ${formatCurrency(Math.abs(paymentEntries.balance))}`
+                          : 'Pago integralmente ✓'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Fiado: vencimento (exibido quando há saldo devedor) */}
+              {paymentEntries.balance > 0 && (
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2 p-2.5 rounded-lg bg-[#FEF3C7]/40 border border-[#B26A00]/30">
+                  <Label
+                    htmlFor="fiado-due-date"
+                    className="text-[11px] font-semibold text-[#B26A00] whitespace-nowrap"
+                  >
+                    Vencimento do fiado (opcional):
+                  </Label>
+                  <Input
+                    id="fiado-due-date"
+                    type="date"
+                    value={fiadoDueDate}
+                    onChange={(e) => setFiadoDueDate(e.target.value)}
+                    className="h-8 text-xs w-full sm:w-40 border-[#B26A00]/40"
+                  />
+                  {!selectedCustomerId && (
+                    <span className="text-[10px] text-[#B3261E] font-semibold">
+                      ⚠️ Saldo pendente exige cliente cadastrado.
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
             {/* Ações Finais na tela de pagamento */}
             <div className="pt-4 border-t border-[#E5DFD5] flex flex-col sm:flex-row items-center justify-between gap-3">
               <Button
@@ -1838,7 +2045,9 @@ export default function PosSale() {
                 <CheckCircle2 className="h-5 w-5 mr-2" />
                 {isProcessing
                   ? 'Concluindo Venda...'
-                  : `Confirmar Pagamento (${formatCurrency(total)})`}
+                  : paymentEntries.balance > 0 && paymentEntries.hasEntries
+                    ? `Concluir Venda com Pendência de ${formatCurrency(paymentEntries.balance)}`
+                    : `Confirmar Pagamento (${formatCurrency(total)})`}
               </Button>
             </div>
           </div>
@@ -1994,6 +2203,25 @@ export default function PosSale() {
                     {completedSale.installments > 1 ? `(${completedSale.installments}x)` : ''}
                   </span>
                 </div>
+                {Array.isArray(completedSale.payments) && completedSale.payments.length > 0 && (
+                  <div className="pt-1 border-t border-dashed border-[#2D2A26]/20 space-y-0.5">
+                    {completedSale.payments.map((p: any, idx: number) => (
+                      <div key={idx} className="flex justify-between">
+                        <span>
+                          {PAYMENT_METHOD_LABELS[p.method as keyof typeof PAYMENT_METHOD_LABELS] ||
+                            p.method}
+                        </span>
+                        <span>{formatCurrency(p.amount)}</span>
+                      </div>
+                    ))}
+                    {completedSale.pending_amount > 0 && (
+                      <div className="flex justify-between font-semibold text-[#B26A00]">
+                        <span>Saldo pendente (fiado):</span>
+                        <span>{formatCurrency(completedSale.pending_amount)}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="text-center pt-3 border-t border-[#2D2A26]/20 text-[10px] text-[#6B655E]">
