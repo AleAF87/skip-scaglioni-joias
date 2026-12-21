@@ -54,6 +54,7 @@ import {
   PAYMENT_METHOD_LABELS,
   formatPaymentEntry,
   parseAmountInput,
+  PosPaymentMethod,
 } from '@/hooks/usePaymentEntries'
 import { Wallet } from 'lucide-react'
 
@@ -151,13 +152,12 @@ export default function ResellerPosSale() {
     reseller_profit: number
     scaglioni_due: number
     commission_rate: number
-    payments?: Array<{ method: string; amount: number; notes?: string }>
+    payments?: Array<{ method: PosPaymentMethod; amount: number; notes?: string }>
     paid_amount?: number
     pending_amount?: number
   } | null>(null)
 
-  // Lote B (v0.0.398): pagamentos múltiplos + fiado (saldo pendente)
-  const paymentEntries = usePaymentEntries(total)
+  // Lote B (v0.0.399): fiado — vencimento (o usePaymentEntries vem depois do total)
   const [fiadoDueDate, setFiadoDueDate] = useState<string>('')
 
   useEffect(() => {
@@ -402,6 +402,10 @@ export default function ResellerPosSale() {
   const commissionRate = 30
   const resellerProfit = round2((total * commissionRate) / 100)
   const scaglioniDue = round2(total - resellerProfit)
+
+  // Lote B (v0.0.398): pagamentos múltiplos + fiado (saldo pendente)
+  // padrão igual ao PosSale.tsx: o hook vem depois do cálculo de total
+  const paymentEntries = usePaymentEntries(total)
 
   // Modelo de posse: o catálogo do PDV da revendedora é o ESTOQUE EM POSSE DELA
   // (reseller_stock_items.quantity > 0, filtrado pelo próprio serviço). A quantidade
