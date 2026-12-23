@@ -21,6 +21,7 @@ import { AdrianaCleanupCard } from '@/components/imports/AdrianaCleanupCard'
 import { MaletaRepairCard } from '@/components/imports/MaletaRepairCard'
 import { ResellerBackfillCard } from '@/components/imports/ResellerBackfillCard'
 import { ResellerStatusSyncCard } from '@/components/imports/ResellerStatusSyncCard'
+import { RepairDeadlinePriceCard } from '@/components/imports/RepairDeadlinePriceCard'
 import { getProductDisplayPhoto } from '@/lib/formatters'
 import {
   parseTecsonCsv,
@@ -745,6 +746,7 @@ export default function ImportTecsonResellerPage() {
         <MaletaRepairCard role={user?.role} />
         <ResellerBackfillCard role={user?.role} />
         <ResellerStatusSyncCard role={user?.role} />
+        <RepairDeadlinePriceCard role={user?.role} />
       </div>
 
       {result && (

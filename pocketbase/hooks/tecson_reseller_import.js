@@ -31,7 +31,7 @@
 //  - v0.0.401 (PARTE 2): a importação cria UMA MALETA/entrega em aberto para a
 //    revendedora, com TODAS as peças do CSV num BLOCO ÚNICO (o usuário separa
 //    blocos depois, na tela), gravada na MESMA transação. Itens da maleta com
-//    o PREÇO DO CSV (selling_price), return_deadline = importação + 30 dias
+//    o PREÇO DO CSV (selling_price), return_deadline = importação + 15 dias
 //    (mesmo padrão da tela Nova Entrega), código da sequência compartilhada
 //    reseller_movement_seq e blocks_snapshot no formato da tela (seq 1 +
 //    piece_ids). A trava "Já importado (mesmo saldo)" foi REMOVIDA — reimportar
@@ -633,7 +633,12 @@ routerAdd(
             const cur = rec.getInt('quantity') || 0
             // v0.0.401: trava "Já importado (mesmo saldo)" removida — a
             // reimportação SEMPRE soma a quantidade na posse (decisão do usuário).
+            // v0.0.412 (decisão do usuário): preço da peça é SEMPRE o do CSV —
+            // a posse existente recebe o selling_price do CSV (nunca mantém o
+            // preço antigo da posse nem usa o preço do site). A maleta já usa
+            // o preço do CSV nos items.
             rec.set('quantity', cur + qty)
+            rec.set('selling_price', parseFloat(row.selling_price) || rec.getFloat('selling_price'))
             txApp.save(rec)
             result.stock_items_updated++
             // v0.0.397: Estoque Inicial SOMA a quantidade importada (nunca
@@ -694,7 +699,7 @@ routerAdd(
         // MALETA EM ABERTO (v0.0.401) — gravada na MESMA transação, no MESMO
         // formato da tela Nova Entrega (rota /reseller-stock/delivery):
         // reseller_deliveries com items (JSON), código da sequência
-        // COMPARTILHADA reseller_movement_seq, return_deadline = hoje + 30 dias
+        // COMPARTILHADA reseller_movement_seq, return_deadline = hoje + 15 dias
         // (date-only, mesma convenção da tela) e BLOCO ÚNICO (seq 1) no
         // blocks_snapshot — a devolução, o quadro financeiro e o Termo impresso
         // funcionam de graça. Nenhum item de qty 0 entra.
@@ -727,9 +732,10 @@ routerAdd(
             deliveryCode = new Date().getTime().toString().slice(-6)
           }
 
-          // Data-only (YYYY-MM-DD) de hoje + 30 dias — mesmo formato gravado
-          // pela tela Nova Entrega (plusDaysIsoDate(30)).
-          const dl = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+          // Data-only (YYYY-MM-DD) de hoje + 15 dias — MALETA IMPORTADA tem
+          // prazo de 15 dias (decisão do usuário v0.0.412). A entrega MANUAL
+          // pela tela Nova Entrega continua com 30 dias (reseller_stock_operations.js).
+          const dl = new Date(Date.now() + 15 * 24 * 60 * 60 * 1000)
           const returnDeadline =
             dl.getFullYear() +
             '-' +
@@ -1309,6 +1315,172 @@ routerAdd(
     } catch (err) {
       console.log('tecson/repair-maleta-items erro:', err.message)
       return e.json(400, { error: err.message || 'Falha no reparo das maletas.' })
+    }
+  },
+  $apis.requireAuth(),
+)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// REPARO PONTUAL v0.0.412 — prazo de 15 dias + preço do CSV na posse.
+//
+// (a) As 4 maletas importadas em 23/12/2025 (códigos 21–24) saíram com
+//     return_deadline = created + 30 dias (22/01/2027); a regra nova é 15 dias
+//     para maleta IMPORTADA. Corrige para created + 15 dias (07/01/2027).
+//     Critérios: notes ~ "Maleta importada do Tecson" E created dentro de
+//     2026-12-23 00:00:00.000Z – 2026-12-24 00:00:00.000Z. Maletas de outros
+//     dias e entregas MANUAIS não são tocadas. Pula quem já está em 07/01/2027
+//     (idempotente).
+// (b) Posse p3nskq51tp9f1pz (revendedora j66i0tgsut4x8d9, produto 622134 CONJ
+//     CORAÇÃO/PEDRA, qty 2): selling_price 220 → 199 (preço do CSV, decisão
+//     v0.0.412). A posse 7a6ja4t8rzprrvw (501781, R$ 210) NÃO é tocada. Pula se
+//     já estiver em 199 (idempotente).
+//
+// dry_run=true (padrão) apenas LISTA, sem gravar. Nada além destes alvos é
+// alterado. Esperado no dry-run: exatamente 4 maletas e 1 posse.
+// Protegido: apenas superadmin/admin.
+// ─────────────────────────────────────────────────────────────────────────────
+routerAdd(
+  'POST',
+  '/backend/v1/tecson/reseller-import/repair-412-deadline-price',
+  (e) => {
+    const authUser = e.auth
+    if (!authUser) return e.json(401, { error: 'Não autorizado.' })
+
+    const role = authUser.getString('role')
+    if (role !== 'superadmin' && role !== 'admin') {
+      return e.json(403, { error: 'Apenas superadmin/admin podem executar o reparo.' })
+    }
+
+    const body = e.requestInfo().body || {}
+    const dryRun = body.dry_run !== false
+
+    const DAY_MS = 24 * 60 * 60 * 1000
+    // Janela 1-dia: criada em 23/12/2025 (UTC) — nada de outros dias entra.
+    const DAY_START = '2026-12-23 00:00:00.000Z'
+    const DAY_END = '2026-12-24 00:00:00.000Z'
+    const TARGET_DEADLINE = '2027-01-07'
+    const POSSESSION_ID = 'p3nskq51tp9f1pz'
+    const POSSESSION_PRICE = 199
+
+    const response = {
+      success: false,
+      dry_run: dryRun,
+      deliveries_found: 0,
+      deliveries_fixed: 0,
+      possessions_found: 0,
+      possessions_fixed: 0,
+      deliveries: [],
+      possessions: [],
+      error: '',
+    }
+
+    try {
+      $app.runInTransaction((txApp) => {
+        // (a) maletas importadas criadas em 23/12 apenas.
+        const deliveries = txApp.findRecordsByFilter(
+          'reseller_deliveries',
+          "notes ~ 'Maleta importada do Tecson' && created >= '" +
+            DAY_START +
+            "' && created < '" +
+            DAY_END +
+            "'",
+          'code',
+          500,
+          0,
+        )
+        response.deliveries_found = deliveries.length
+
+        for (let d = 0; d < deliveries.length; d++) {
+          const rec = deliveries[d]
+          const curDeadline = rec.getString('return_deadline') || ''
+          const created = rec.getString('created') || ''
+          // Prazo alvo: data de criação (date-only, UTC) + 15 dias.
+          let newDeadline = TARGET_DEADLINE
+          try {
+            const ts = Date.parse(created)
+            if (!isNaN(ts)) {
+              const nd = new Date(ts + 15 * DAY_MS)
+              newDeadline =
+                nd.getFullYear() +
+                '-' +
+                ('0' + (nd.getMonth() + 1)).slice(-2) +
+                '-' +
+                ('0' + nd.getDate()).slice(-2)
+            }
+          } catch (_) {}
+
+          const alreadyOk = curDeadline.slice(0, 10) === newDeadline
+          response.deliveries.push({
+            delivery_id: rec.id,
+            code: rec.getString('code'),
+            reseller: rec.getString('reseller'),
+            created: created,
+            current_deadline: curDeadline.slice(0, 10),
+            new_deadline: newDeadline,
+            fixed: false,
+            reason: alreadyOk ? 'prazo já correto' : 'prazo ajustado',
+          })
+
+          if (!alreadyOk && !dryRun) {
+            rec.set('return_deadline', newDeadline)
+            txApp.save(rec)
+            response.deliveries_fixed++
+            response.deliveries[response.deliveries.length - 1].fixed = true
+          }
+        }
+
+        // (b) a única posse alvo, por id.
+        let pos = null
+        try {
+          pos = txApp.findRecordById('reseller_stock_items', POSSESSION_ID)
+        } catch (_) {
+          pos = null
+        }
+        if (pos) {
+          response.possessions_found = 1
+          const curPrice = pos.getFloat('selling_price') || 0
+          const resellerId = pos.getString('reseller')
+          let productCode = ''
+          try {
+            const prod = txApp.findRecordById('products', pos.getString('product'))
+            productCode = prod.getString('code') || ''
+          } catch (_) {}
+          const alreadyOk = curPrice === POSSESSION_PRICE
+          response.possessions.push({
+            possession_id: pos.id,
+            reseller: resellerId,
+            product_code: productCode,
+            current_price: curPrice,
+            new_price: POSSESSION_PRICE,
+            fixed: false,
+            reason: alreadyOk ? 'preço já correto' : 'preço ajustado (CSV)',
+          })
+          if (!alreadyOk && !dryRun) {
+            pos.set('selling_price', POSSESSION_PRICE)
+            txApp.save(pos)
+            response.possessions_fixed++
+            response.possessions[response.possessions.length - 1].fixed = true
+          }
+        }
+      })
+
+      response.success = true
+      console.log(
+        'tecson repair-412:',
+        response.deliveries_found,
+        'maletas (23/12),',
+        response.deliveries_fixed,
+        'prazos corrigidos,',
+        response.possessions_found,
+        'posse(s),',
+        response.possessions_fixed,
+        'preço(s) corrigido(s),',
+        dryRun ? 'dry_run (nada gravado)' : 'GRAVADO',
+      )
+      return e.json(200, response)
+    } catch (err) {
+      console.log('tecson/repair-412 erro:', err.message)
+      return e.json(400, { error: err.message || 'Falha no reparo de prazo/preço.' })
     }
   },
   $apis.requireAuth(),
