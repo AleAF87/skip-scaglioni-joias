@@ -1,172 +1,400 @@
 /**
- * Exportação de backup completo (CSV + fotos em ZIP) — apenas superadmin.
+ * Exportação de backup em LOTES (v0.0.402).
+ * Substitui a exportação de arquivo único, que em produção estourava o timeout
+ * da conexão (~230s com ~1.400 produtos → "broken pipe").
  *
- * Fluxo (v0.0.286 — geração 100% server-side):
- *  1. Verificação de permissão: pb.send('/backend/v1/products/export/permission')
- *     → 403 se o papel autenticado não for superadmin (não confia só no frontend).
- *  2. Chama a rota server-side /backend/v1/products/export/backup, que baixa a
- *     foto principal de cada produto (photos[0] via filesystem interno OU
- *     image_url externo — CDN Tecson — sem CORS, pois roda no servidor), monta
- *     o ZIP (CSV + pasta fotos/) inteiramente em memória e responde o binário.
- *  3. Recebe o blob e dispara o download no navegador.
- *
- * Fotos que falharem NÃO abortam o backup — o CSV preserva a URL da foto para
- * recuperação manual, e o toast final informa a quantidade de falhas.
+ * Fluxo decidido com o usuário (fechado):
+ *  - Modal lista os lotes (~100 produtos cada) e AVANÇA SOZINHO;
+ *  - cada lote pronto JÁ dispara o download do seu próprio ZIP;
+ *  - lote com falha: vermelho, "Tentar novamente" (só aquele lote) e
+ *    "Cancelar tudo" (para os demais, mantém o já baixado);
+ *  - resumo final: lotes baixados / com falha (+ baixar faltantes daí mesmo);
+ *  - o ÚLTIMO lote traz, além dos produtos, o CSV de consignação
+ *    (maletas/entregas com preços gravados + posses por revendedora).
  */
 
 import pb from '@/lib/pocketbase/client'
 
-const PERMISSION_ROUTE = '/backend/v1/products/export/permission'
-const BACKUP_ROUTE = '/backend/v1/products/export/backup'
+const BATCH_ROUTE = '/backend/v1/products/export/backup-batch'
 
-export interface ProductsBackupResult {
-  totalProducts: number
-  photosTotal: number
-  photosOk: number
-  photosFailed: number
+export const BACKUP_BATCH_SIZE = 100
+
+export interface BackupPhotoFailure {
+  product: string
+  file: string
+  reason: string
 }
 
-export type BackupStage = 'validando' | 'gerando' | 'baixando'
+export interface BackupBatchPhoto {
+  product_id: string
+  index: number
+  filename: string
+  mime: string
+  data_base64: string
+}
 
-/** Dispara o download de um blob no navegador (sem dependências novas). */
-function triggerBlobDownload(blob: Blob, fileName: string): void {
+export interface BackupBatchRow {
+  id: string
+  code: string
+  sku_novo: string
+  description: string
+  nome_produto: string
+  variacao: string
+  type: string
+  material: string
+  size: string
+  category: string
+  brand: string
+  quantity: number
+  qtde_inicial: number
+  qtde_loja_virtual: number
+  cost_price: number
+  selling_price: number
+  location: string
+  barcode: string
+  barcode_tecson: string
+  cod_produto_tecson: string
+  id_tecson: string
+  observacoes: string
+  image_url: string
+  photo_files: string
+  created: string
+  updated: string
+}
+
+export interface BackupBatchResponse {
+  page: number
+  perPage: number
+  totalProducts: number
+  totalPages: number
+  photos_total: number
+  photos_ok: number
+  photos_failed: number
+  photos_failed_list: BackupPhotoFailure[]
+  rows: BackupBatchRow[]
+  photos: BackupBatchPhoto[]
+  consignment_csv_base64: string | null
+}
+
+export type BackupBatchStatus = 'pending' | 'downloading' | 'done' | 'failed' | 'cancelled'
+
+export interface BackupBatchState {
+  page: number
+  status: BackupBatchStatus
+  photosOk: number
+  photosFailed: number
+  failures: BackupPhotoFailure[]
+  error?: string
+}
+
+const csvCell = (v: unknown): string => {
+  const s = v === undefined || v === null ? '' : String(v)
+  if (/[",;\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"'
+  return s
+}
+
+/** Monta o CSV do lote com as MESMAS colunas do backup antigo. */
+export const buildBatchCsv = (rows: BackupBatchRow[]): string => {
+  const header = [
+    'ID',
+    'Codigo',
+    'SKU Novo',
+    'Descricao',
+    'Nome Produto',
+    'Variacao',
+    'Tipo',
+    'Material',
+    'Tamanho',
+    'Categoria',
+    'Marca',
+    'Quantidade',
+    'Qtde Inicial',
+    'Loja Virtual',
+    'Preco Custo',
+    'Preco Venda',
+    'Localizacao',
+    'Codigo Barras',
+    'Codigo Barras Tecson',
+    'Codigo Produto Tecson',
+    'ID Tecson',
+    'Observacoes',
+    'Image URL',
+    'Arquivo Foto',
+    'Criado em',
+    'Atualizado em',
+  ]
+  const lines = [header.join(';')]
+  for (const r of rows) {
+    lines.push(
+      [
+        r.id,
+        r.code,
+        r.sku_novo,
+        r.description,
+        r.nome_produto,
+        r.variacao,
+        r.type,
+        r.material,
+        r.size,
+        r.category,
+        r.brand,
+        r.quantity,
+        r.qtde_inicial,
+        r.qtde_loja_virtual,
+        r.cost_price,
+        r.selling_price,
+        r.location,
+        r.barcode,
+        r.barcode_tecson,
+        r.cod_produto_tecson,
+        r.id_tecson,
+        r.observacoes,
+        r.image_url,
+        r.photo_files,
+        r.created,
+        r.updated,
+      ]
+        .map(csvCell)
+        .join(';'),
+    )
+  }
+  return '﻿' + lines.join('\r\n') + '\r\n'
+}
+
+const base64ToUint8 = (b64: string): Uint8Array => {
+  const bin = atob(b64)
+  const out = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+  return out
+}
+
+const B64_SAFE_FILENAME = /[^a-zA-Z0-9._-]/g
+
+export interface BatchRunCallbacks {
+  /** Chamado a cada mudança de estado dos lotes (para re-render). */
+  onUpdate: (batches: BackupBatchState[]) => void
+  /** Dispara o download de um ZIP pronto. */
+  onBatchReady: (page: number, zip: Blob, filename: string) => void
+}
+
+export class BackupBatchRunner {
+  private cancelled = false
+  private running = false
+  private batches: BackupBatchState[] = []
+  private totalPages = 0
+  private totalProducts = 0
+
+  get isCancelled() {
+    return this.cancelled
+  }
+
+  get batchStates() {
+    return this.batches
+  }
+
+  get totalBatches() {
+    return this.totalPages || 0
+  }
+
+  get totalProductsCount() {
+    return this.totalProducts
+  }
+
+  cancel() {
+    this.cancelled = true
+  }
+
+  private emit(cb: BatchRunCallbacks) {
+    cb.onUpdate(this.batches.map((b) => ({ ...b })))
+  }
+
+  private async fetchBatch(page: number, perPage: number): Promise<BackupBatchResponse> {
+    return (await pb.send(BATCH_ROUTE, {
+      method: 'POST',
+      body: JSON.stringify({ page, perPage }),
+      headers: { 'Content-Type': 'application/json' },
+    })) as BackupBatchResponse
+  }
+
+  /**
+   * Processa um único lote (busca + ZIP + download). Lança em falha.
+   * Usado tanto pelo fluxo automático quanto pelo "Tentar novamente".
+   */
+  private async processBatch(
+    page: number,
+    perPage: number,
+    cb: BatchRunCallbacks,
+    dateStamp: string,
+  ): Promise<BackupBatchState> {
+    const st = this.batches.find((b) => b.page === page)
+    if (!st) throw new Error('lote inexistente: ' + page)
+    st.status = 'downloading'
+    st.error = undefined
+    this.emit(cb)
+
+    const res = await this.fetchBatch(page, perPage)
+
+    // Servidor pode informar um total maior que o previsto (produtos novos).
+    if (res.totalPages > this.totalPages) {
+      this.totalPages = res.totalPages
+      while (this.batches.length < this.totalPages) {
+        this.batches.push({
+          page: this.batches.length + 1,
+          status: 'pending',
+          photosOk: 0,
+          photosFailed: 0,
+          failures: [],
+        })
+      }
+    }
+
+    // ZIP do lote
+    const JSZip = (await import('jszip')).default
+    const zip = new JSZip()
+    const root = 'backup_produtos_' + dateStamp
+    zip.file(root + '/produtos_lote_' + page + '.csv', buildBatchCsv(res.rows), {
+      binary: false,
+    })
+    const photosDir = zip.folder(root + '/fotos')
+    for (const ph of res.photos) {
+      if (!ph || !ph.data_base64) continue
+      let fname = ph.filename || 'produto_' + ph.product_id + '.jpg'
+      fname = fname.replace(B64_SAFE_FILENAME, '_')
+      photosDir?.file(fname, base64ToUint8(ph.data_base64))
+    }
+    if (res.consignment_csv_base64) {
+      zip.file(root + '/consignacao_maletas_posses.csv', res.consignment_csv_base64, {
+        base64: true,
+      })
+    }
+    // Resumo do lote (falhas de foto mantidas como no backup antigo)
+    const summaryLines = [
+      'lote;' + page + ' de ' + res.totalPages,
+      'produtos;' + res.rows.length,
+      'fotos ok;' + res.photos_ok,
+      'fotos com falha;' + res.photos_failed,
+    ]
+    for (const f of res.photos_failed_list) {
+      summaryLines.push(
+        'falha;' + f.product + ';' + f.file + ';' + f.reason.replace(/[\r\n;]/g, ' '),
+      )
+    }
+    zip.file(root + '/resumo_lote.csv', summaryLines.join('\r\n'), { binary: false })
+
+    const blob = await zip.generateAsync({ type: 'blob' })
+    st.status = 'done'
+    st.photosOk = res.photos_ok
+    st.photosFailed = res.photos_failed
+    st.failures = res.photos_failed_list || []
+    this.emit(cb)
+    cb.onBatchReady(
+      page,
+      blob,
+      root + '_lote' + String(page).padStart(2, '0') + '_de' + res.totalPages + '.zip',
+    )
+    return st
+  }
+
+  /**
+   * Fluxo automático: percorre os lotes em sequência, sem perguntar nada.
+   * Para no primeiro lote que falha (os seguintes ficam pendentes; o modal
+   * oferece "Tentar novamente" / "Cancelar tudo"), ou quando cancelado.
+   */
+  async run(cb: BatchRunCallbacks, perPage = BACKUP_BATCH_SIZE): Promise<void> {
+    if (this.running) return
+    this.running = true
+    this.cancelled = false
+    try {
+      // Lote 1 define o total de páginas.
+      const first = await this.fetchBatch(1, perPage)
+      this.totalProducts = first.totalProducts
+      this.totalPages = Math.max(1, first.totalPages)
+      this.batches = []
+      for (let i = 1; i <= this.totalPages; i++) {
+        this.batches.push({
+          page: i,
+          status: 'pending',
+          photosOk: 0,
+          photosFailed: 0,
+          failures: [],
+        })
+      }
+      this.emit(cb)
+
+      const dateStamp = new Date().toISOString().slice(0, 10)
+      for (const st of this.batches) {
+        if (this.cancelled) {
+          for (const b of this.batches) {
+            if (b.status === 'pending' || b.status === 'downloading') b.status = 'cancelled'
+          }
+          this.emit(cb)
+          break
+        }
+        if (st.status === 'done') continue
+        try {
+          await this.processBatch(st.page, perPage, cb, dateStamp)
+        } catch (err) {
+          if (st.status === 'cancelled') break
+          st.status = 'failed'
+          st.error = err instanceof Error ? err.message : String(err)
+          this.emit(cb)
+          break // para o fluxo; o modal oferece retry/cancelar
+        }
+      }
+      // Cancelamento após o último lote processado
+      if (this.cancelled) {
+        for (const b of this.batches) {
+          if (b.status === 'pending' || b.status === 'downloading') b.status = 'cancelled'
+        }
+        this.emit(cb)
+      }
+    } finally {
+      this.running = false
+    }
+  }
+
+  /** "Tentar novamente": reprocessa SÓ aquele lote. */
+  async retryBatch(
+    page: number,
+    cb: BatchRunCallbacks,
+    perPage = BACKUP_BATCH_SIZE,
+  ): Promise<void> {
+    if (this.running) return
+    this.running = true
+    try {
+      const dateStamp = new Date().toISOString().slice(0, 10)
+      await this.processBatch(page, perPage, cb, dateStamp)
+      // Se o lote recuperado era o único faltante e não há falhas, retoma
+      // automaticamente os demais pendentes (mantém o fluxo "sozinho").
+      const hasFailed = this.batches.some((b) => b.status === 'failed')
+      if (!hasFailed && !this.cancelled) {
+        for (const st of this.batches) {
+          if (this.cancelled) break
+          if (st.status === 'pending') {
+            try {
+              await this.processBatch(st.page, perPage, cb, dateStamp)
+            } catch (err) {
+              st.status = 'failed'
+              st.error = err instanceof Error ? err.message : String(err)
+              this.emit(cb)
+              break
+            }
+          }
+        }
+      }
+    } finally {
+      this.running = false
+    }
+  }
+}
+
+export const backupBlobDownload = (blob: Blob, filename: string) => {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = fileName
+  a.download = filename
   document.body.appendChild(a)
   a.click()
-  a.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 10_000)
-}
-
-/** Extrai o resumo (contagens) do header X-Backup-Summary (JSON em base64). */
-function parseSummaryHeader(headerValue: string | null): Partial<ProductsBackupResult> {
-  if (!headerValue) return {}
-  try {
-    // base64 → bytes UTF-8 → string (sem TextDecoder para compat.)
-    const bin = atob(headerValue)
-    const bytes = new Uint8Array(bin.length)
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-    let text = ''
-    let i = 0
-    while (i < bytes.length) {
-      const b = bytes[i]
-      if (b < 0x80) {
-        text += String.fromCharCode(b)
-        i++
-      } else if (b < 0xe0) {
-        text += String.fromCharCode(((b & 0x1f) << 6) | (bytes[i + 1] & 0x3f))
-        i += 2
-      } else if (b < 0xf0) {
-        text += String.fromCharCode(
-          ((b & 0x0f) << 12) | ((bytes[i + 1] & 0x3f) << 6) | (bytes[i + 2] & 0x3f),
-        )
-        i += 3
-      } else {
-        text += String.fromCharCode(
-          ((b & 0x07) << 18) |
-            ((bytes[i + 1] & 0x3f) << 12) |
-            ((bytes[i + 2] & 0x3f) << 6) |
-            (bytes[i + 3] & 0x3f),
-        )
-        i += 4
-      }
-    }
-    const parsed = JSON.parse(text) as {
-      products?: number
-      photos_total?: number
-      photos_ok?: number
-      photos_failed?: number
-    }
-    return {
-      totalProducts: parsed.products,
-      photosTotal: parsed.photos_total,
-      photosOk: parsed.photos_ok,
-      photosFailed: parsed.photos_failed,
-    }
-  } catch {
-    return {}
-  }
-}
-
-/** Extrai o filename do header Content-Disposition, se presente. */
-function fileNameFromDisposition(value: string | null): string | null {
-  if (!value) return null
-  const m = /filename[^;=\n]*=(?:UTF-8'')?("|')?(.*?)\1(?:;|$)/.exec(value)
-  return m ? m[2] : null
-}
-
-/**
- * Verifica permissão server-side, dispara a geração do ZIP no backend e faz o
- * download do resultado. Lança Error com mensagem amigável em caso de problema.
- * onStage é chamado com a etapa atual ('validando' → 'gerando' → 'baixando').
- */
-export async function exportProductsBackup(
-  onStage?: (stage: BackupStage) => void,
-): Promise<ProductsBackupResult> {
-  // 1. Validação de permissão no servidor (403 se não for superadmin)
-  if (onStage) onStage('validando')
-  try {
-    await pb.send(PERMISSION_ROUTE, { method: 'POST' })
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err || '')
-    if (/403|superadmin/i.test(msg)) {
-      throw new Error('Apenas o Superadmin pode exportar o backup completo.')
-    }
-    throw new Error('Falha ao validar permissão de exportação: ' + msg)
-  }
-
-  // 2. Geração server-side: o backend baixa todas as fotos (sem CORS) e
-  //    responde o ZIP pronto. O header X-Backup-Summary carrega as contagens.
-  if (onStage) onStage('gerando')
-  let blob: Blob
-  let summaryHeader: string | null = null
-  let dispositionHeader: string | null = null
-  let rawRes: unknown = null
-  try {
-    const res = await fetch(pb.buildURL(BACKUP_ROUTE), {
-      method: 'POST',
-      headers: {
-        Authorization: pb.authStore.token,
-        Accept: 'application/zip',
-      },
-    })
-    rawRes = res
-    if (res.status === 401) {
-      throw new Error('Sessão expirada — faça login novamente.')
-    }
-    if (res.status === 403) {
-      throw new Error('Apenas o Superadmin pode exportar o backup completo.')
-    }
-    if (!res.ok) {
-      throw new Error('Falha ao gerar o backup no servidor (HTTP ' + res.status + ').')
-    }
-    summaryHeader = res.headers.get('X-Backup-Summary')
-    dispositionHeader = res.headers.get('Content-Disposition')
-    blob = await res.blob()
-    if (!blob || blob.size === 0) {
-      throw new Error('O servidor respondeu com um arquivo vazio.')
-    }
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err || '')
-    throw new Error(
-      msg.includes('Superadmin') ? msg : 'Falha ao gerar o backup no servidor: ' + msg,
-    )
-  }
-
-  // 3. Download do ZIP
-  if (onStage) onStage('baixando')
-  const fileName =
-    fileNameFromDisposition(dispositionHeader) ||
-    'backup_produtos_' + new Date().toISOString().slice(0, 10) + '.zip'
-  triggerBlobDownload(blob, fileName)
-
-  const summary = parseSummaryHeader(summaryHeader)
-  return {
-    totalProducts: summary.totalProducts ?? 0,
-    photosTotal: summary.photosTotal ?? 0,
-    photosOk: summary.photosOk ?? 0,
-    photosFailed: summary.photosFailed ?? 0,
-  }
+  document.body.removeChild(a)
+  setTimeout(() => URL.revokeObjectURL(url), 4000)
 }
