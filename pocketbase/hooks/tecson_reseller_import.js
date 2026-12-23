@@ -665,11 +665,27 @@ routerAdd(
 
           // v0.0.401: peça entra na MALETA da importação com o PREÇO DO CSV
           // (nunca o preço do estoque atualizado do produto).
+          // v0.0.406: item COMPLETO (mesmo formato da tela Nova Entrega —
+          // reseller_stock_operations.js), para o romaneio/Termo imprimir
+          // Produto, Código, Variação e subtotal:
+          //   code = código de etiqueta (CODIGO_BARRAS); se o produto não tem,
+          //   cai para o código interno do produto.
+          //   description = nome do produto
+          //   variation_sku = TEXTO da variação gravado em 'variacao'
+          //     (regra v0.0.304 — texto em 'variacao' NÃO é variação real)
+          //   subtotal = selling_price × quantity
           const csvPrice = parseFloat(row.selling_price) || 0
+          const maletaBarcode = product.getString('codigo_barras')
+          const maletaCode = maletaBarcode ? maletaBarcode : product.getString('code')
+          const maletaVariation = product.getString('variacao')
           maletaItems.push({
             product_id: product.id,
+            code: maletaCode,
+            description: product.getString('description') || product.getString('nome_produto'),
+            variation_sku: maletaVariation ? maletaVariation : undefined,
             quantity: qty,
             selling_price: csvPrice,
+            subtotal: Math.round(csvPrice * qty * 100) / 100,
           })
           maletaPieces += qty
           maletaValue += csvPrice * qty
@@ -1116,6 +1132,183 @@ routerAdd(
     } catch (err) {
       console.log('tecson/cleanup-adriana erro:', err.message)
       return e.json(400, { error: err.message || 'Falha na limpeza.' })
+    }
+  },
+  $apis.requireAuth(),
+)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// REPARO DA MALETA IMPORTADA (v0.0.406) — as maletas criadas pela importação
+// Tecson de revendedora (v0.0.401, nota "Maleta importada do Tecson") gravaram
+// os itens só com {product_id, quantity, selling_price}, e o romaneio/Termo
+// imprime "—" nas colunas Produto/Código/Variação/subtotal.
+//
+// Esta rotina REESCREVE os items de cada entrega afetada, completando por
+// product_id:
+//   code         = codigo_barras do produto (fallback: código interno)
+//   description  = nome do produto (nome_produto || description)
+//   variation_sku= texto do campo 'variacao' (regra v0.0.304 — NÃO é variação
+//                  real de product_variations)
+//   subtotal     = selling_price × quantity (arredondado a 2 casas)
+//
+// NUNCA altera: quantity, selling_price, total_items_count, total_value,
+// blocks_snapshot, posse (reseller_stock_items) nem estoque físico. Itens que
+// JÁ têm code/description válidos são mantidos como estão (idempotente).
+// dry_run=true apenas LISTA as entregas afetadas, sem gravar nada.
+// Protegido: apenas superadmin/admin (mesmo padrão das limpezas existentes).
+// ─────────────────────────────────────────────────────────────────────────────
+routerAdd(
+  'POST',
+  '/backend/v1/tecson/reseller-import/repair-maleta-items',
+  (e) => {
+    const authUser = e.auth
+    if (!authUser) return e.json(401, { error: 'Não autorizado.' })
+
+    const role = authUser.getString('role')
+    if (role !== 'superadmin' && role !== 'admin') {
+      return e.json(403, { error: 'Apenas superadmin/admin podem executar o reparo.' })
+    }
+
+    const DELIVERY_NOTE_TAG = 'Maleta importada do Tecson'
+    const body = e.requestInfo().body || {}
+    const dryRun = !!body.dry_run
+
+    const response = {
+      success: false,
+      dry_run: dryRun,
+      deliveries_found: 0,
+      deliveries_repaired: 0,
+      items_repaired: 0,
+      details: [],
+    }
+
+    try {
+      $app.runInTransaction((txApp) => {
+        const deliveries = txApp.findRecordsByFilter(
+          'reseller_deliveries',
+          "notes ~ '" + DELIVERY_NOTE_TAG + "'",
+          '-created',
+          500,
+          0,
+        )
+        response.deliveries_found = deliveries.length
+
+        for (let d = 0; d < deliveries.length; d++) {
+          const rec = deliveries[d]
+          let items = []
+          try {
+            items = JSON.parse(rec.getString('items') || '[]')
+          } catch (_) {
+            items = []
+          }
+          if (!Array.isArray(items) || items.length === 0) continue
+
+          let changed = false
+          const newItems = []
+          const itemDetails = []
+          for (let i = 0; i < items.length; i++) {
+            const it = items[i]
+            const qty = parseFloat(it.quantity) || 0
+            const price = parseFloat(it.selling_price) || 0
+
+            // Já completo? mantém como está (idempotente).
+            const hasCode = it.code !== undefined && it.code !== null && String(it.code) !== ''
+            const hasDesc =
+              it.description !== undefined &&
+              it.description !== null &&
+              String(it.description) !== ''
+            const complete = hasCode && hasDesc && it.subtotal !== undefined && it.subtotal !== null
+            if (complete) {
+              newItems.push(it)
+              itemDetails.push({
+                product_id: it.product_id,
+                repaired: false,
+                reason: 'já completo',
+              })
+              continue
+            }
+
+            // Busca o produto pelo product_id do item.
+            let product = null
+            try {
+              product = txApp.findRecordById('products', String(it.product_id || ''))
+            } catch (_) {
+              product = null
+            }
+
+            if (!product) {
+              // Produto não existe mais — mantém o item como está.
+              newItems.push(it)
+              itemDetails.push({
+                product_id: it.product_id,
+                repaired: false,
+                reason: 'produto não encontrado',
+              })
+              continue
+            }
+
+            const barcode = product.getString('codigo_barras')
+            const newCode = barcode ? barcode : product.getString('code')
+            const newDesc =
+              product.getString('nome_produto') || product.getString('description') || ''
+            const newVar = product.getString('variacao') || ''
+            const newSubtotal = Math.round(price * qty * 100) / 100
+
+            newItems.push({
+              product_id: it.product_id,
+              code: newCode,
+              description: newDesc,
+              variation_sku: newVar ? newVar : undefined,
+              quantity: qty,
+              selling_price: price,
+              subtotal: newSubtotal,
+            })
+            changed = true
+            response.items_repaired++
+            itemDetails.push({
+              product_id: it.product_id,
+              repaired: true,
+              code: newCode,
+              description: newDesc,
+              variation_sku: newVar || null,
+              subtotal: newSubtotal,
+            })
+          }
+
+          if (changed && !dryRun) {
+            rec.set('items', JSON.stringify(newItems))
+            txApp.save(rec)
+            response.deliveries_repaired++
+          }
+
+          response.details.push({
+            delivery_id: rec.id,
+            code: rec.getString('code'),
+            reseller: rec.getString('reseller'),
+            items_total: items.length,
+            items_repaired: itemDetails.filter(function (x) {
+              return x.repaired
+            }).length,
+            items: itemDetails,
+          })
+        }
+      })
+
+      response.success = true
+      console.log(
+        'tecson repair-maleta-items:',
+        response.deliveries_found,
+        'entregas,',
+        response.deliveries_repaired,
+        'reparadas,',
+        response.items_repaired,
+        'itens,',
+        dryRun ? 'dry_run (nada gravado)' : 'GRAVADO',
+      )
+      return e.json(200, response)
+    } catch (err) {
+      console.log('tecson/repair-maleta-items erro:', err.message)
+      return e.json(400, { error: err.message || 'Falha no reparo das maletas.' })
     }
   },
   $apis.requireAuth(),

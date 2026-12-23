@@ -1,8 +1,13 @@
 // Endpoint de backend para resolução de códigos de barras (Opção A Tecson)
 // Regra:
 // 1. Procurar primeiro a combinação exata número + variação (ex.: "8112 N14" -> code=8112, variacao=N14, ou codigo_barras='8112 N14')
-// 2. Se a leitura for apenas número (ex.: "8112"), só cair para "só o número" quando esse número NÃO tiver nenhuma variação cadastrada.
-//    Se tiver variações cadastradas (ex.: N14, N15), retornar 'ambiguous' com a lista de variações para o PDV/usuário escolher, evitando ambiguidade.
+// 2. Se a leitura for apenas número (ex.: "8112"), retorna match direto quando bate em UM ÚNICO
+//    registro de produto — MESMO que o campo variacao tenha TEXTO (v0.0.406: texto no campo
+//    variacao não é variação selecionável; o import de revendedora grava o sufixo do COD_PRODUTO
+//    como texto lá, regra v0.0.304, e isso não pode bloquear a leitura do número puro).
+//    Ambiguidade apenas quando: (a) múltiplos registros de produto compartilham o código, ou
+//    (b) existem variações REAIS cadastradas em product_variations — nesse caso a proteção
+//    permanece (nunca debitar variação errada).
 // 3. Suporta leitura por GET (?query=...) e POST ({ query: '...' })
 // 4. Retorna { matched: true, product: {...}, resolution: 'exact_code_and_variation' | 'exact_code_without_variation' }
 //    ou { matched: false, ambiguous: true, reason: 'multiple_variations', variations: [...], product_count: N }
@@ -172,12 +177,8 @@ routerAdd(
       const codeMatches = $app.findRecordsByFilter('products', filterByCode, 'variacao', 50, 0)
 
       if (codeMatches && codeMatches.length > 0) {
-        const withVariation = codeMatches.filter((p) => {
-          const v = (p.getString('variacao') || '').trim()
-          return v.length > 0
-        })
-
-        // Variações do cadastro novo: bloquear o código-pai e listar opções.
+        // Variações REAIS do cadastro novo (product_variations): bloquear o
+        // código-pai e listar opções — proteção mantida (v0.0.406).
         const manualVariationList = []
         for (let pi = 0; pi < codeMatches.length; pi++) {
           const parent = codeMatches[pi]
@@ -225,8 +226,11 @@ routerAdd(
           }
         }
 
-        // Regra aprovada: "só cair para 'só o número' quando esse número NÃO tiver nenhuma variação cadastrada"
-        if (withVariation.length === 0) {
+        // v0.0.406 — Texto no campo variacao NÃO é variação selecionável (o
+        // import de revendedora grava o sufixo do COD_PRODUTO como texto lá,
+        // regra v0.0.304). Código batendo em UM ÚNICO registro de produto =
+        // match direto, mesmo com texto na variacao.
+        if (codeMatches.length === 1) {
           return {
             matched: true,
             resolution: 'exact_code_without_variation',
@@ -234,7 +238,9 @@ routerAdd(
           }
         }
 
-        // Há variações cadastradas: retorna ambiguidade para evitar debitar estoque errado
+        // Ambiguidade real: MÚLTIPLOS registros de produto compartilham o
+        // código — lista as opções para o usuário escolher (nunca debitar a
+        // peça errada).
         const variationList = codeMatches.map((p) => ({
           id: p.id,
           code: p.getString('code'),
@@ -252,7 +258,7 @@ routerAdd(
           message:
             'O código ' +
             cleanNum +
-            ' possui múltiplas variações cadastradas. Selecione a variação desejada.',
+            ' possui múltiplos produtos com este código. Selecione o correto.',
           code: cleanNum,
           variations: variationList,
           product_count: codeMatches.length,
@@ -469,11 +475,8 @@ routerAdd(
       const codeMatches = $app.findRecordsByFilter('products', filterByCode, 'variacao', 50, 0)
 
       if (codeMatches && codeMatches.length > 0) {
-        const withVariation = codeMatches.filter((p) => {
-          const v = (p.getString('variacao') || '').trim()
-          return v.length > 0
-        })
-
+        // Variações REAIS do cadastro novo (product_variations): bloquear o
+        // código-pai e listar opções — proteção mantida (v0.0.406).
         const manualVariationList = []
         for (let pi = 0; pi < codeMatches.length; pi++) {
           const parent = codeMatches[pi]
@@ -521,7 +524,11 @@ routerAdd(
           }
         }
 
-        if (withVariation.length === 0) {
+        // v0.0.406 — Texto no campo variacao NÃO é variação selecionável (o
+        // import de revendedora grava o sufixo do COD_PRODUTO como texto lá,
+        // regra v0.0.304). Código batendo em UM ÚNICO registro de produto =
+        // match direto, mesmo com texto na variacao.
+        if (codeMatches.length === 1) {
           return {
             matched: true,
             resolution: 'exact_code_without_variation',
@@ -529,6 +536,9 @@ routerAdd(
           }
         }
 
+        // Ambiguidade real: MÚLTIPLOS registros de produto compartilham o
+        // código — lista as opções para o usuário escolher (nunca debitar a
+        // peça errada).
         const variationList = codeMatches.map((p) => ({
           id: p.id,
           code: p.getString('code'),
@@ -546,7 +556,7 @@ routerAdd(
           message:
             'O código ' +
             cleanNum +
-            ' possui múltiplas variações cadastradas. Selecione a variação desejada.',
+            ' possui múltiplos produtos com este código. Selecione o correto.',
           code: cleanNum,
           variations: variationList,
           product_count: codeMatches.length,

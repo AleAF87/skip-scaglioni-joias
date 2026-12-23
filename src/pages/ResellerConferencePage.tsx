@@ -64,6 +64,23 @@ interface LastPiece {
   preco: number
 }
 
+/** Opção apresentada quando o resolvedor responde que o código é AMBÍGUO. */
+interface AmbiguousOption {
+  id: string
+  code?: string
+  variacao?: string
+  variation_sku?: string
+  description?: string
+  selling_price?: number
+  quantity?: number
+}
+
+interface AmbiguousChoices {
+  code: string
+  message: string
+  options: AmbiguousOption[]
+}
+
 export default function ResellerConferencePage() {
   const [searchParams] = useSearchParams()
   const resellerId = searchParams.get('reseller') || ''
@@ -84,6 +101,8 @@ export default function ResellerConferencePage() {
   const [scanInput, setScanInput] = useState('')
   const [scanAlert, setScanAlert] = useState<string | null>(null)
   const [isProcessingScan, setIsProcessingScan] = useState(false)
+  // v0.0.406: código ambíguo — opções (produto/variação) aguardando escolha.
+  const [ambiguousOptions, setAmbiguousOptions] = useState<AmbiguousChoices | null>(null)
 
   const { user } = useAuth()
   const { audioFlags, audioFlagsRef, changeAudioFlags } = useScanAudio(user?.id)
@@ -214,11 +233,34 @@ export default function ResellerConferencePage() {
       const code = String(raw || '').trim()
       if (!code || isProcessingScan) return
       setScanAlert(null)
+      setAmbiguousOptions(null)
       setIsProcessingScan(true)
       try {
         const resolved = await productService.resolveBarcode(code).catch(() => null)
         const product =
           resolved && resolved.matched && !resolved.ambiguous ? resolved.product : null
+
+        // v0.0.406: resposta AMBÍGUA — lista as opções (produto/variação real)
+        // para o usuário escolher. Nunca exibir "Código não encontrado" quando
+        // o resolvedor disse que o código existe (a) em múltiplos registros ou
+        // (b) com variações reais em product_variations.
+        if (
+          resolved &&
+          resolved.ambiguous &&
+          Array.isArray(resolved.variations) &&
+          resolved.variations.length > 0
+        ) {
+          setAmbiguousOptions({
+            code: resolved.code || code,
+            message:
+              resolved.message ||
+              `O código ${code} possui múltiplas opções. Selecione a peça correta.`,
+            options: resolved.variations,
+          })
+          setScanInput(code)
+          void playScanFeedback(audioFlagsRef.current, 'notFound', code)
+          return
+        }
 
         if (!product) {
           const msg = `Código "${code}" não encontrado.`
@@ -288,6 +330,19 @@ export default function ResellerConferencePage() {
 
   // Captura GLOBAL do leitor físico (rajada ~175ms com Enter virtual).
   useBarcodeUsbScanner((code) => void processScan(code), { minLength: SCAN_MIN_LENGTH })
+
+  // v0.0.406: usuário escolheu uma opção do quadro de ambiguidade — a peça é
+  // debitada como se tivesse sido lida pelo código completo da opção.
+  const handleChooseAmbiguous = useCallback(
+    (opt: AmbiguousOption) => {
+      setAmbiguousOptions(null)
+      setScanInput(opt.code || ambiguousOptions?.code || '')
+      setScanAlert(null)
+      const full = opt.code || ambiguousOptions?.code || ''
+      if (full) void processScan(full)
+    },
+    [ambiguousOptions, processScan],
+  )
 
   // ---------------------------------------------------------------------
   // Busca por nome ou código na lista da maleta
@@ -481,6 +536,50 @@ export default function ResellerConferencePage() {
                 >
                   <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" />
                   <span>{scanAlert}</span>
+                </div>
+              )}
+              {ambiguousOptions && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-lg bg-amber-50 border border-[#C6A664] text-[#2D2A26] text-xs space-y-2"
+                >
+                  <p className="font-bold flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 text-[#7A5C2E] shrink-0" />
+                    {ambiguousOptions.message}
+                  </p>
+                  <ul className="divide-y divide-[#E5DFD5]">
+                    {ambiguousOptions.options.map((opt, idx) => (
+                      <li key={opt.variation_id || opt.id + '-' + idx} className="py-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleChooseAmbiguous(opt)}
+                          className="w-full text-left px-2 py-1.5 rounded-md hover:bg-[#F3EAD8] focus-visible:outline-2 focus-visible:outline-[#7A5C2E] flex items-center justify-between gap-2"
+                        >
+                          <span className="min-w-0">
+                            <span className="block font-bold truncate">
+                              {opt.description || 'Joia'}
+                              {opt.variacao ? (
+                                <span className="font-normal text-[#6B655E]">
+                                  {' '}
+                                  — {opt.variacao}
+                                </span>
+                              ) : null}
+                            </span>
+                            <span className="block text-[10px] text-[#6B655E] font-mono">
+                              {opt.code || ambiguousOptions.code}
+                              {opt.variation_sku ? ' · ' + opt.variation_sku : ''}
+                              {typeof opt.quantity === 'number'
+                                ? ' · ' + opt.quantity + ' un. dispon.'
+                                : ''}
+                            </span>
+                          </span>
+                          <span className="font-bold text-[#7A5C2E] shrink-0">
+                            {formatCurrency(opt.selling_price || 0)}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </CardContent>
