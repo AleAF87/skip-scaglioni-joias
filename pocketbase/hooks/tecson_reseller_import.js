@@ -1003,7 +1003,7 @@ routerAdd(
 
 // ─────────────────────────────────────────────────────────────────────────────
 // LIMPEZA PONTUAL (v0.0.400) — desfaz a importação Tecson revendedora feita em
-// 21/12/2026 entre 16:00:50 e 16:00:51 BRT (18:00:50 → 18:00:52 UTC) na
+// 21/12/2026 entre 13:00:50 e 13:00:52 BRT (16:00:50 → 16:00:52 UTC) na
 // revendedora Adriana_de_Oliveira_Mattos (id j66i0tgsut4x8d9).
 //
 // O que faz (dentro de UMA transação):
@@ -1033,8 +1033,8 @@ routerAdd(
     }
 
     const RESELLER_ID = 'j66i0tgsut4x8d9'
-    const WIN_START = '2026-12-21 18:00:50.000Z'
-    const WIN_END = '2026-12-21 18:00:52.000Z'
+    const WIN_START = '2026-12-21 16:00:50.000Z'
+    const WIN_END = '2026-12-21 16:00:52.000Z'
 
     const body = e.requestInfo().body || {}
     const dryRun = !!body.dry_run
