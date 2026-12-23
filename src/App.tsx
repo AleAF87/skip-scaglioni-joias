@@ -41,6 +41,7 @@ import ResellerReturnsAndIssues from '@/pages/ResellerReturnsAndIssues'
 import ResellerFinancial from '@/pages/ResellerFinancial'
 import ResellerDeliveryPage from '@/pages/ResellerDeliveryPage'
 import ResellerConferencePage from '@/pages/ResellerConferencePage'
+import ResellerSettlementDetailPage from '@/pages/ResellerSettlementDetailPage'
 import PublicResellerStore from '@/pages/PublicResellerStore'
 import InstallAppPage from '@/pages/InstallAppPage'
 import ProductLookupPage from '@/pages/ProductLookupPage'
@@ -238,6 +239,16 @@ export default function App() {
               <Route path="revendedoras/devolucao" element={<ResellerConferencePage />} />
               {/* Rota antiga preservada para links já compartilhados. */}
               <Route path="revendedoras/conferencia" element={<ResellerConferencePage />} />
+
+              {/* Ver acerto (v0.0.413): detalhe do acerto finalizado + quitação do saldo */}
+              <Route
+                path="revendedoras/acerto/:returnId"
+                element={
+                  <ProtectedRoute allowedRoles={['admin', 'operator', 'superadmin']}>
+                    <ResellerSettlementDetailPage />
+                  </ProtectedRoute>
+                }
+              />
 
               {/* Resellers cadastros (Admin & Operator) */}
               <Route

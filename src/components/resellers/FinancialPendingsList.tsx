@@ -14,7 +14,7 @@ import { formatCurrency, formatDateTime } from '@/lib/formatters'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
-import { AlertTriangle, ExternalLink, Loader2, RefreshCw } from 'lucide-react'
+import { AlertTriangle, ExternalLink, Eye, Loader2, RefreshCw } from 'lucide-react'
 
 export interface FinancialPendingEntry {
   key: string
@@ -25,6 +25,8 @@ export interface FinancialPendingEntry {
   value: number
   date: string
   detail: string
+  /** id do acerto (reseller_returns) quando kind='acerto' — abre a tela "Ver acerto" */
+  returnId?: string
 }
 
 export function useFinancialPendings(resellerId?: string) {
@@ -57,6 +59,7 @@ export function useFinancialPendings(resellerId?: string) {
             code: ret.code || '',
             value: ret.balance_due || 0,
             date: ret.created,
+            returnId: ret.id,
             detail: `Acerto ${ret.code || ''} · pago ${formatCurrency(ret.total_paid || 0)} de ${formatCurrency(ret.total_financial_due || 0)}`,
           }))
         const issuesPending: FinancialPendingEntry[] = issues
@@ -148,16 +151,35 @@ export function FinancialPendingsList({ resellerId }: { resellerId?: string }) {
                   <AlertTriangle className="h-4 w-4" aria-hidden="true" />
                   {formatCurrency(entry.value)}
                 </p>
-                <Button
-                  asChild
-                  size="sm"
-                  className="w-full bg-[#7A5C2E] hover:bg-[#634923] text-white text-xs"
-                >
-                  <Link to={`/revendedoras/devolucao?reseller=${entry.resellerId}`}>
-                    <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
-                    Abrir devolução
-                  </Link>
-                </Button>
+                <div className="flex gap-2">
+                  {entry.kind === 'acerto' && entry.returnId && (
+                    <Button
+                      asChild
+                      size="sm"
+                      className="flex-1 bg-[#7A5C2E] hover:bg-[#634923] text-white text-xs"
+                    >
+                      <Link to={`/revendedoras/acerto/${entry.returnId}`}>
+                        <Eye className="h-3.5 w-3.5 mr-1.5" />
+                        Ver acerto
+                      </Link>
+                    </Button>
+                  )}
+                  <Button
+                    asChild
+                    size="sm"
+                    variant="outline"
+                    className={
+                      entry.kind === 'acerto' && entry.returnId
+                        ? 'flex-1 border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8] text-xs'
+                        : 'w-full bg-[#7A5C2E] hover:bg-[#634923] text-white text-xs border-0'
+                    }
+                  >
+                    <Link to={`/revendedoras/devolucao?reseller=${entry.resellerId}`}>
+                      <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
+                      Abrir devolução
+                    </Link>
+                  </Button>
+                </div>
               </CardContent>
             </Card>
           ))}
