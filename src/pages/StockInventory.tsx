@@ -78,6 +78,7 @@ import {
   type ResellerItemDetail,
 } from '@/services/totalStockService'
 import { Users } from 'lucide-react'
+import BackupExportModal from '@/components/products/BackupExportModal'
 
 export default function StockInventory() {
   const { isSuperAdmin } = useAuth()
