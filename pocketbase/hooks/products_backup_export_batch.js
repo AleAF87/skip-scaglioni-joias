@@ -19,6 +19,13 @@
  * SEM atob/btoa/TextEncoder — base64 e UTF-8 em JS puro inline, como no
  * export v2. Nenhum specifier de módulo aparece aqui, nem em comentários
  * (o scanner do deploy captura textos entre aspas e tenta empacotá-los).
+ *
+ * v0.0.405 (correção do 400 em produção): o handler chamava photoNameFor2
+ * (typo — a função se chama photoNameFor), usava e.request.info.body em vez
+ * de e.requestInfo().body e NÃO DEFINIA base64Encode/utf8Bytes (eram locais
+ * do handler do export v2) — todos ReferenceError/TypeError na JSVM, que o
+ * PocketBase devolve como 400 "Something went wrong while processing your
+ * request.". Helpers agora definidos inline neste arquivo.
  */
 
 routerAdd(
@@ -43,7 +50,7 @@ routerAdd(
     let page = 1
     let perPage = 100
     try {
-      const body = e.request.info.body || {}
+      const body = (e.requestInfo() || {}).body || {}
       if (body.page !== undefined && body.page !== null) page = parseInt(body.page, 10) || 1
       if (body.perPage !== undefined && body.perPage !== null) {
         perPage = parseInt(body.perPage, 10) || 100
@@ -51,6 +58,52 @@ routerAdd(
     } catch (_) {}
     if (page < 1) page = 1
     if (perPage < 1 || perPage > 100) perPage = 100
+
+    // ── 1.1 Helpers inline (JSVM não tem atob/btoa/TextEncoder e handlers
+    // são isolados — nada de top-level externo é visível aqui) ───────────────
+    const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+    const base64Encode = function (bytes) {
+      let out = ''
+      const len = bytes.length
+      for (let i = 0; i < len; i += 3) {
+        const b1 = bytes[i]
+        const b2 = i + 1 < len ? bytes[i + 1] : 0
+        const b3 = i + 2 < len ? bytes[i + 2] : 0
+        out += B64_CHARS.charAt(b1 >> 2)
+        out += B64_CHARS.charAt(((b1 & 3) << 4) | (b2 >> 4))
+        out += i + 1 < len ? B64_CHARS.charAt(((b2 & 15) << 2) | (b3 >> 6)) : '='
+        out += i + 2 < len ? B64_CHARS.charAt(b3 & 63) : '='
+      }
+      return out
+    }
+    const utf8Bytes = function (str) {
+      const out = []
+      for (let i = 0; i < str.length; i++) {
+        let code = str.charCodeAt(i)
+        if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+          const lo = str.charCodeAt(i + 1)
+          if (lo >= 0xdc00 && lo <= 0xdfff) {
+            code = 0x10000 + ((code - 0xd800) << 10) + (lo - 0xdc00)
+            i++
+          }
+        }
+        if (code < 0x80) {
+          out.push(code)
+        } else if (code < 0x800) {
+          out.push(0xc0 | (code >> 6), 0x80 | (code & 63))
+        } else if (code < 0x10000) {
+          out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63))
+        } else {
+          out.push(
+            0xf0 | (code >> 18),
+            0x80 | ((code >> 12) & 63),
+            0x80 | ((code >> 6) & 63),
+            0x80 | (code & 63),
+          )
+        }
+      }
+      return out
+    }
 
     // ── 2. Totais (mesmo filtro do export antigo) ───────────────────────────
     let totalProducts = 0
@@ -228,14 +281,14 @@ routerAdd(
     const usedNames = {}
     for (let i = 0; i < records.length; i++) {
       const p = records[i]
-      const info = photoNameFor2(p)
+      const info = photoNameFor(p)
       result.photos_total++
 
       let failMsg = ''
       if (!info.url) {
         result.photos_failed++
         if (result.photos_failed_list.length < 300) {
-          result.photos_failed_list.push(p.id + ': sem foto')
+          result.photos_failed_list.push({ product: p.id, file: '', reason: 'sem foto' })
         }
       } else {
         const r = fetchPhotoBytes(info, p)
@@ -257,7 +310,7 @@ routerAdd(
         }
         if (failMsg) {
           if (result.photos_failed_list.length < 300) {
-            result.photos_failed_list.push(p.id + ': ' + failMsg)
+            result.photos_failed_list.push({ product: p.id, file: info.name, reason: failMsg })
           }
         }
       }
@@ -300,7 +353,11 @@ routerAdd(
         const csv = buildConsignmentCsv()
         result.consignment_csv_base64 = base64Encode(utf8Bytes(csv))
       } catch (errC) {
-        result.photos_failed_list.push('CSV de consignação: ' + (errC.message || String(errC)))
+        result.photos_failed_list.push({
+          product: 'consignacao',
+          file: '',
+          reason: 'CSV de consignação: ' + (errC.message || String(errC)),
+        })
       }
     }
 
