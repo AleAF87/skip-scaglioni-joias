@@ -26,10 +26,17 @@
 //    Produto existente: qtde_inicial = atual + quantidade (SOMA, nunca
 //    sobrescreve — idêntico ao importador de loja). Produto novo criado pela
 //    importação: qtde_inicial = quantidade importada (físico continua 0 e
-//    quantidade só na posse). Sem backfill retroativo. O aumento acontece
-//    junto da posse (importação efetiva): reimportar o MESMO saldo não soma
-//    de novo ("Já importado (mesmo saldo)" continua pulando tudo).
-//    Alerta de estoque mínimo acompanha (calculado de qtde_inicial).
+//    quantidade só na posse). Sem backfill retroativo. Alerta de estoque
+//    mínimo acompanha (calculado de qtde_inicial).
+//  - v0.0.401 (PARTE 2): a importação cria UMA MALETA/entrega em aberto para a
+//    revendedora, com TODAS as peças do CSV num BLOCO ÚNICO (o usuário separa
+//    blocos depois, na tela), gravada na MESMA transação. Itens da maleta com
+//    o PREÇO DO CSV (selling_price), return_deadline = importação + 30 dias
+//    (mesmo padrão da tela Nova Entrega), código da sequência compartilhada
+//    reseller_movement_seq e blocks_snapshot no formato da tela (seq 1 +
+//    piece_ids). A trava "Já importado (mesmo saldo)" foi REMOVIDA — reimportar
+//    SEMPRE soma na posse e no Estoque Inicial (decisão do usuário: eles só
+//    importam alguns arquivos).
 //  - v0.0.279 (BUG CORRIGIDO): dry_run=true executa SOMENTE a validação —
 //    nenhum save() é feito. Antes, a prévia gravava produtos/posses de verdade.
 //  - JSVM: cada handler roda isolado — tudo duplicado inline aqui.
@@ -72,6 +79,11 @@ routerAdd(
       stock_items_updated: 0,
       photos_attached: 0,
       photos_failed: 0,
+      // v0.0.401: maleta criada pela importação (0 quando nada foi importado).
+      delivery_created: 0,
+      delivery_code: '',
+      delivery_pieces: 0,
+      delivery_value: 0,
       skipped: [],
     }
 
@@ -394,15 +406,7 @@ routerAdd(
             )
             if (existing.length > 0) {
               const cur = existing[0].getInt('quantity') || 0
-              if (cur === qty) {
-                result.skipped.push({
-                  line: line,
-                  code: entry.cod_produto_original,
-                  barcode: entry.barcode_original,
-                  reason: 'Prévia: já importado (mesmo saldo) — nada muda.',
-                })
-                continue
-              }
+              // v0.0.401: sem trava "mesmo saldo" — reimportar SEMPRE soma.
               result.skipped.push({
                 line: line,
                 code: entry.cod_produto_original,
@@ -452,6 +456,12 @@ routerAdd(
       $app.runInTransaction((txApp) => {
         const reseller = txApp.findRecordById('resellers', resellerId)
         const resellerName = reseller.getString('name')
+
+        // v0.0.401: itens da MALETA a criar no fim da MESMA transação (todas as
+        // peças importadas com qty > 0, preço do CSV).
+        const maletaItems = []
+        let maletaPieces = 0
+        let maletaValue = 0
 
         for (let k = 0; k < validKeys.length; k++) {
           const key = validKeys[k]
@@ -621,15 +631,8 @@ routerAdd(
           if (existing.length > 0) {
             const rec = existing[0]
             const cur = rec.getInt('quantity') || 0
-            if (cur === qty) {
-              result.skipped.push({
-                line: line,
-                code: entry.cod_produto_original,
-                barcode: entry.barcode_original,
-                reason: 'Já importado (mesmo saldo).',
-              })
-              continue
-            }
+            // v0.0.401: trava "Já importado (mesmo saldo)" removida — a
+            // reimportação SEMPRE soma a quantidade na posse (decisão do usuário).
             rec.set('quantity', cur + qty)
             txApp.save(rec)
             result.stock_items_updated++
@@ -659,6 +662,107 @@ routerAdd(
               result.products_updated++
             }
           }
+
+          // v0.0.401: peça entra na MALETA da importação com o PREÇO DO CSV
+          // (nunca o preço do estoque atualizado do produto).
+          const csvPrice = parseFloat(row.selling_price) || 0
+          maletaItems.push({
+            product_id: product.id,
+            quantity: qty,
+            selling_price: csvPrice,
+          })
+          maletaPieces += qty
+          maletaValue += csvPrice * qty
+        }
+
+        // MALETA EM ABERTO (v0.0.401) — gravada na MESMA transação, no MESMO
+        // formato da tela Nova Entrega (rota /reseller-stock/delivery):
+        // reseller_deliveries com items (JSON), código da sequência
+        // COMPARTILHADA reseller_movement_seq, return_deadline = hoje + 30 dias
+        // (date-only, mesma convenção da tela) e BLOCO ÚNICO (seq 1) no
+        // blocks_snapshot — a devolução, o quadro financeiro e o Termo impresso
+        // funcionam de graça. Nenhum item de qty 0 entra.
+        if (maletaPieces > 0) {
+          // Mesmo contador compartilhado das entregas/devoluções manuais.
+          let deliveryCode = ''
+          try {
+            let seqRec = null
+            try {
+              seqRec = txApp.findFirstRecordByFilter(
+                'app_sequences',
+                "name = 'reseller_movement_seq'",
+              )
+            } catch (_) {}
+            let nextVal = 1
+            if (seqRec) {
+              nextVal = (seqRec.getInt('current_value') || 0) + 1
+              seqRec.set('current_value', nextVal)
+              txApp.save(seqRec)
+            } else {
+              const seqCol = txApp.findCollectionByNameOrId('app_sequences')
+              const newSeqRec = new Record(seqCol)
+              newSeqRec.set('name', 'reseller_movement_seq')
+              newSeqRec.set('current_value', nextVal)
+              txApp.save(newSeqRec)
+            }
+            deliveryCode = String(nextVal)
+          } catch (seqErr) {
+            console.log('tecson/import seq: ' + seqErr.message)
+            deliveryCode = new Date().getTime().toString().slice(-6)
+          }
+
+          // Data-only (YYYY-MM-DD) de hoje + 30 dias — mesmo formato gravado
+          // pela tela Nova Entrega (plusDaysIsoDate(30)).
+          const dl = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+          const returnDeadline =
+            dl.getFullYear() +
+            '-' +
+            ('0' + (dl.getMonth() + 1)).slice(-2) +
+            '-' +
+            ('0' + dl.getDate()).slice(-2)
+
+          const deliveryCol = txApp.findCollectionByNameOrId('reseller_deliveries')
+          const deliveryRec = new Record(deliveryCol)
+          deliveryRec.set('code', deliveryCode)
+          deliveryRec.set('reseller', resellerId)
+          deliveryRec.set('operator', authUser.id)
+          deliveryRec.set('items', JSON.stringify(maletaItems))
+          deliveryRec.set('total_items_count', maletaPieces)
+          deliveryRec.set('total_value', maletaValue)
+          deliveryRec.set('notes', 'Maleta importada do Tecson (preço do CSV)')
+          deliveryRec.set('return_deadline', returnDeadline)
+          deliveryRec.set('status', 'pending_signature')
+          // BLOCO ÚNICO: todas as peças do CSV no bloco 1 (piece_ids na ordem
+          // do CSV, productId × qty) — mesmo formato do snapshot da tela.
+          const pieceIds = []
+          for (let m = 0; m < maletaItems.length; m++) {
+            for (let q = 0; q < maletaItems[m].quantity; q++) {
+              pieceIds.push(maletaItems[m].product_id)
+            }
+          }
+          deliveryRec.set(
+            'blocks_snapshot',
+            JSON.stringify([{ seq: 1, quantity: maletaPieces, piece_ids: pieceIds }]),
+          )
+          txApp.save(deliveryRec)
+
+          result.delivery_created = 1
+          result.delivery_code = deliveryCode
+          result.delivery_pieces = maletaPieces
+          result.delivery_value = maletaValue
+          result.skipped.push({
+            line: 0,
+            code: '',
+            barcode: '',
+            reason:
+              'Maleta criada: código ' +
+              deliveryCode +
+              ' — ' +
+              maletaPieces +
+              ' peça(s), bloco único, prazo de devolução ' +
+              returnDeadline +
+              '.',
+          })
         }
       })
 

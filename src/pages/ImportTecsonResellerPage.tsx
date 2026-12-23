@@ -73,6 +73,11 @@ interface ImportResult {
   variations_created: number
   stock_items_created: number
   stock_items_updated: number
+  /** v0.0.401: maleta em aberto criada pelo import (todas as peças do CSV). */
+  delivery_created?: number
+  delivery_code?: string
+  delivery_pieces?: number
+  delivery_value?: number
   skipped: Array<{ line: number; code?: string; barcode?: string; reason: string }>
 }
 
@@ -271,7 +276,7 @@ export default function ImportTecsonResellerPage() {
           }
           g.reason =
             g.variacao && !variationFound
-              ? 'Variação nova — será criada no produto existente.'
+              ? 'Variação — registrada como texto no produto (nenhuma variação é criada); o scan continua pelo código de barras.'
               : undefined
         } else {
           g.status = 'new'
@@ -744,6 +749,19 @@ export default function ImportTecsonResellerPage() {
             <div>Produtos atualizados (posse): {result.products_updated}</div>
             <div>Produtos criados: {result.products_created}</div>
             <div>Variações criadas: {result.variations_created ?? 0}</div>
+            {!!result.delivery_created && (
+              <div className="font-medium">
+                Maleta em aberto criada: código {result.delivery_code} — {result.delivery_pieces}{' '}
+                peça(s)
+                {typeof result.delivery_value === 'number' && result.delivery_value > 0
+                  ? `, valor ${result.delivery_value.toLocaleString('pt-BR', {
+                      style: 'currency',
+                      currency: 'BRL',
+                    })}`
+                  : ''}{' '}
+                (bloco único; separação de blocos pode ser feita na maleta).
+              </div>
+            )}
             <div>Registros de posse criados: {result.stock_items_created}</div>
             <div>Registros de posse atualizados: {result.stock_items_updated}</div>
             {result.skipped.length > 0 && (
