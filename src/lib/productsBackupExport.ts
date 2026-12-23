@@ -13,6 +13,7 @@
  *    (maletas/entregas com preços gravados + posses por revendedora).
  */
 
+import JSZip from 'jszip'
 import pb from '@/lib/pocketbase/client'
 
 const BATCH_ROUTE = '/backend/v1/products/export/backup-batch'
@@ -249,7 +250,6 @@ export class BackupBatchRunner {
     }
 
     // ZIP do lote
-    const JSZip = (await import('jszip')).default
     const zip = new JSZip()
     const root = 'backup_produtos_' + dateStamp
     zip.file(root + '/produtos_lote_' + page + '.csv', buildBatchCsv(res.rows), {
