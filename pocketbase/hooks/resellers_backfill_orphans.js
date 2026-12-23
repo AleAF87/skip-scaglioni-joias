@@ -26,8 +26,15 @@ routerAdd('POST', '/backend/v1/resellers/backfill-orphans', (e) => {
 
   try {
     $app.runInTransaction((txApp) => {
-      // 1. Todos os usuários role=reseller status=active
-      const resellerUsers = txApp.findRecordsByFilter('users', "role = 'reseller'", 'created', 0, 0)
+      // 1. Somente usuários role=reseller ATIVOS — desativado/reprovado/pendente
+      // não ganha registro em resellers via backfill.
+      const resellerUsers = txApp.findRecordsByFilter(
+        'users',
+        "role = 'reseller' && status = 'active'",
+        'created',
+        0,
+        0,
+      )
 
       for (let i = 0; i < resellerUsers.length; i++) {
         const u = resellerUsers[i]

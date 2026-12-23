@@ -20,6 +20,7 @@ import { CleanupPreviewCard } from '@/components/imports/TecsonCleanupPreviewCar
 import { AdrianaCleanupCard } from '@/components/imports/AdrianaCleanupCard'
 import { MaletaRepairCard } from '@/components/imports/MaletaRepairCard'
 import { ResellerBackfillCard } from '@/components/imports/ResellerBackfillCard'
+import { ResellerStatusSyncCard } from '@/components/imports/ResellerStatusSyncCard'
 import { getProductDisplayPhoto } from '@/lib/formatters'
 import {
   parseTecsonCsv,
@@ -571,6 +572,7 @@ export default function ImportTecsonResellerPage() {
                 {resellers.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.name}
+                    {r.email ? ` — ${r.email}` : ''}
                   </option>
                 ))}
               </select>
@@ -742,6 +744,7 @@ export default function ImportTecsonResellerPage() {
         <AdrianaCleanupCard role={user?.role} />
         <MaletaRepairCard role={user?.role} />
         <ResellerBackfillCard role={user?.role} />
+        <ResellerStatusSyncCard role={user?.role} />
       </div>
 
       {result && (

@@ -360,7 +360,9 @@ export default function ResellerDeliveriesAndStock() {
                 <option value="">Todas as Revendedoras</option>
                 {resellers.map((r, idxRes) => (
                   <option key={`${r.id || 'sem-id'}-${idxRes}`} value={r.id}>
-                    {r.name} {r.commission_rate ? `(${r.commission_rate}% comissão)` : ''}
+                    {r.name}
+                    {r.email ? ` — ${r.email}` : ''}
+                    {r.commission_rate ? ` (${r.commission_rate}% comissão)` : ''}
                   </option>
                 ))}
               </select>
