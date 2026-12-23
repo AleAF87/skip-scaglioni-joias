@@ -67,6 +67,8 @@ interface LastPiece {
 /** Opção apresentada quando o resolvedor responde que o código é AMBÍGUO. */
 interface AmbiguousOption {
   id: string
+  /** Variação REAL de product_variations (ausente nas opções de múltiplos produtos). */
+  variation_id?: string
   code?: string
   variacao?: string
   variation_sku?: string

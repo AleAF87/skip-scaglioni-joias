@@ -18,6 +18,7 @@ import { cn } from '@/lib/utils'
 import { useAuth } from '@/contexts/AuthContext'
 import { CleanupPreviewCard } from '@/components/imports/TecsonCleanupPreviewCard'
 import { AdrianaCleanupCard } from '@/components/imports/AdrianaCleanupCard'
+import { MaletaRepairCard } from '@/components/imports/MaletaRepairCard'
 import { getProductDisplayPhoto } from '@/lib/formatters'
 import {
   parseTecsonCsv,
@@ -738,6 +739,7 @@ export default function ImportTecsonResellerPage() {
         <h2 className="text-lg font-semibold">5. Manutenção</h2>
         <CleanupPreviewCard role={user?.role} />
         <AdrianaCleanupCard role={user?.role} />
+        <MaletaRepairCard role={user?.role} />
       </div>
 
       {result && (
