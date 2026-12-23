@@ -156,7 +156,7 @@ export default function UsersManagement() {
     }
 
     try {
-      await pb.collection('users').create({
+      const created = await pb.collection('users').create<AppUser>({
         name: newName.trim(),
         email: newEmail.trim(),
         password: newPassword,
@@ -166,6 +166,23 @@ export default function UsersManagement() {
         emailVisibility: true,
       })
       toast.success('Novo usuário criado com status Ativo!')
+
+      // v0.0.409: o registro em resellers é criado pelo hook backend
+      // (users_reseller_create.js, onCreate role=reseller), valendo para
+      // qualquer ponto de criação. Aqui apenas VERIFICAMOS: se o hook falhar,
+      // avisamos — sem criar órfã silenciosa nem duplicar a criação.
+      if (newRole === 'reseller') {
+        try {
+          await resellerService.getResellerByUserId(created.id)
+        } catch {
+          toast.error(
+            'Usuário criado, mas o registro de REVENDEDORA não foi gerado. ' +
+              'Ela NÃO aparecerá na página Revendedoras — use "Reparo: revendedoras órfãs" ' +
+              'em Importar Tecson → Revendedora (Manutenção) para concluir.',
+          )
+        }
+      }
+
       setCreateModalOpen(false)
       setNewName('')
       setNewEmail('')
