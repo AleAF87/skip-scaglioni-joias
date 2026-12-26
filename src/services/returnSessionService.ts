@@ -290,6 +290,32 @@ export const returnSessionService = {
       .then(() => undefined)
   },
 
+  /** Lista TODOS os acertos da revendedora (inclui quitados) — Bloco C2. */
+  listByReseller(resellerId: string): Promise<SettlementSummary[]> {
+    return pb
+      .send<{ settlements: Record<string, unknown>[] | null }>(
+        '/backend/v1/return-session/by-reseller-list',
+        { method: 'POST', body: { reseller_id: resellerId } },
+      )
+      .then((res) =>
+        (res?.settlements || []).map(
+          (s): SettlementSummary => ({
+            id: String(s.id || ''),
+            code: String(s.code || ''),
+            created: String(s.created || ''),
+            total_returned_qty: Number(s.total_returned_qty || 0),
+            total_pending_qty: Number(s.total_pending_qty || 0),
+            total_sold_qty: Number(s.total_sold_qty || 0),
+            total_financial_due: Number(s.total_financial_due || 0),
+            total_paid: Number(s.total_paid || 0),
+            balance_due: Number(s.balance_due || 0),
+            financial_status: String(s.financial_status || ''),
+            delivery_code: String(s.delivery_code || ''),
+          }),
+        ),
+      )
+  },
+
   /** Reabre um acerto finalizado (admin/superadmin): cria sessão 'open'. */
   reopen(input: {
     returnId: string

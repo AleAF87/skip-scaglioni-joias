@@ -3,6 +3,8 @@
  * (reseller_returns) com as posições salvas em `items`, agrupadas por destino,
  * financeiro, histórico de pagamentos (reseller_settlement_payments) e
  * quitação do saldo via rota settlement-payment (já existente no backend).
+ * v0.0.417 — Reabrir acerto (C1): admin/superadmin reabre o acerto finalizado,
+ * criando sessão 'open' com as posições do acerto (rota return-session/reopen).
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -12,9 +14,13 @@ import {
   Barcode,
   CircleAlert,
   Loader2,
+  LockOpen,
   RefreshCw,
   Wallet,
 } from 'lucide-react'
+import { toast } from 'sonner'
+
+import { returnSessionService, type SessionPiece } from '@/services/returnSessionService'
 
 import pb from '@/lib/pocketbase/client'
 import { useAuth } from '@/contexts/AuthContext'
@@ -113,7 +119,7 @@ export default function ResellerSettlementDetailPage() {
   const { returnId = '' } = useParams<{ returnId: string }>()
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
-  const { canManageInternal } = useAuth()
+  const { canManageInternal, isAdmin } = useAuth()
 
   const [ret, setRet] = useState<ResellerReturn | null>(null)
   const [payments, setPayments] = useState<ResellerSettlementPayment[]>([])
@@ -122,6 +128,7 @@ export default function ResellerSettlementDetailPage() {
   const [productsById, setProductsById] = useState<Map<string, Product>>(new Map())
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [isReopening, setIsReopening] = useState(false)
 
   const backTo = searchParams.get('from') || '/revendedoras/devolucoes-pendencias'
   const backToWithReseller =
@@ -235,6 +242,80 @@ export default function ResellerSettlementDetailPage() {
     }
   }, [groups, photoUrls])
 
+  /** C1: reabre o acerto finalizado — cria sessão 'open' com as posições. */
+  const handleReopen = useCallback(async () => {
+    if (!ret || isReopening) return
+    setIsReopening(true)
+    try {
+      // Semeia a sessão com as posições do acerto (devolvidas + extraviadas),
+      // já que o backend grava exatamente o array enviado.
+      const seeded: SessionPiece[] = []
+      for (const row of groups.devolvidas) {
+        seeded.push({
+          key: `${row.product_id}::${row.variation_sku || ''}`,
+          productId: row.product_id,
+          code: row.code,
+          description: row.description,
+          variationId: row.variation_sku || '',
+          bucket: 'devolvidos',
+          qty: row.qty,
+          price: row.unit_price,
+          photo: row.photo,
+          origin: 'posse',
+          saleIds: [],
+        })
+      }
+      for (const row of groups.extraviadasCobradas) {
+        seeded.push({
+          key: `${row.product_id}::${row.variation_sku || ''}`,
+          productId: row.product_id,
+          code: row.code,
+          description: row.description,
+          variationId: row.variation_sku || '',
+          bucket: 'extraviado',
+          qty: row.qty,
+          price: row.unit_price,
+          photo: row.photo,
+          origin: 'posse',
+          saleIds: [],
+          charged: true,
+        })
+      }
+      for (const row of groups.extraviadasNaoCobradas) {
+        seeded.push({
+          key: `${row.product_id}::${row.variation_sku || ''}`,
+          productId: row.product_id,
+          code: row.code,
+          description: row.description,
+          variationId: row.variation_sku || '',
+          bucket: 'extraviado',
+          qty: row.qty,
+          price: row.unit_price,
+          photo: row.photo,
+          origin: 'posse',
+          saleIds: [],
+          charged: false,
+        })
+      }
+      await returnSessionService.reopen({
+        returnId: ret.id,
+        pieces: seeded,
+      })
+      toast.success(
+        `Acerto ${ret.code || ''} reaberto. Continue na página de Devolução da revendedora.`,
+      )
+      navigate(
+        reseller?.id
+          ? `/revendedoras/devolucao?reseller=${reseller.id}`
+          : '/revendedoras/devolucoes-pendencias',
+      )
+    } catch (err) {
+      toast.error(getBackendErrorMessage(err) || 'Falha ao reabrir o acerto.')
+    } finally {
+      setIsReopening(false)
+    }
+  }, [ret, isReopening, navigate, reseller, groups])
+
   const handlePaid = useCallback(
     (totalPaid: number, balanceDue: number, financialStatus: string) => {
       setRet((prev) =>
@@ -316,6 +397,22 @@ export default function ResellerSettlementDetailPage() {
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          {isAdmin && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void handleReopen()}
+              disabled={isReopening}
+              className="text-xs border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8]"
+            >
+              {isReopening ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <LockOpen className="h-3.5 w-3.5" />
+              )}
+              Reabrir acerto
+            </Button>
+          )}
           <Button size="sm" variant="outline" onClick={load} className="text-xs">
             <RefreshCw className="h-3.5 w-3.5" /> Atualizar
           </Button>

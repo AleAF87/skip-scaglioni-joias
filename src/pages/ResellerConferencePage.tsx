@@ -9,6 +9,7 @@ import {
   ArrowLeft,
   RefreshCw,
   Loader2,
+  Users,
 } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -18,11 +19,11 @@ import { resellerService } from '@/services/resellerService'
 import { resellerStockService } from '@/services/resellerStockService'
 import { productService } from '@/services/productService'
 import { Reseller, ResellerSale, ResellerStockItem, ResellerDelivery, Product } from '@/types'
-import { formatCurrency, formatDateTime } from '@/lib/formatters'
+import { formatCurrency } from '@/lib/formatters'
 import { getProductFullName } from '@/types/labelContent'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Card, CardContent, CardHeader } from '@/components/ui/card'
+import { Card, CardContent } from '@/components/ui/card'
 import {
   DevolutionRow,
   DevolutionBucket,
@@ -47,7 +48,7 @@ import { FinanceiroAcertoCard, PaymentEntry } from '@/components/resellers/Finan
 import { ReturnSessionEventLog } from '@/components/resellers/ReturnSessionEventLog'
 import { useReturnSession } from '@/hooks/useReturnSession'
 import { applySessionToRows } from '@/services/returnSessionService'
-import { Info } from 'lucide-react'
+import { ReturnSessionRecord } from '@/services/returnSessionService'
 
 const SCAN_MIN_LENGTH = 3
 
@@ -114,7 +115,7 @@ export default function ResellerConferencePage() {
   const { audioFlags, audioFlagsRef, changeAudioFlags } = useScanAudio(user?.id)
 
   // ---------------------------------------------------------------------
-  // Sessão de devolução no banco (Bloco B, v0.0.416): load, autosave,
+  // Sessão de devolução no banco (Bloco B, v0.0.417): load, autosave,
   // eventos, aviso de sessão aberta por outro usuário e import-local.
   // ---------------------------------------------------------------------
   // Maleta de origem em state (o hook de sessão grava no autosave) — espelha
@@ -125,8 +126,7 @@ export default function ResellerConferencePage() {
     deliveryId: originDelivery?.id,
     deliveryCode: originDelivery?.code,
   })
-  const { queueChange, importLegacyDraftIfEmpty } = returnSession
-  const sessionImportAttemptRef = useRef(false)
+  const { queueChange, finalizeSession, importLegacyDraftIfEmpty, loadSession } = returnSession
 
   // ---------------------------------------------------------------------
   // Carga: revendedora, posse, maletas (preço de origem), vendas do PDV
@@ -154,6 +154,7 @@ export default function ResellerConferencePage() {
 
         const priceMap = buildBagPriceMap(deliveryList, returnsList)
         deliveryRef.current = deliveryList[0] || null
+        setOriginDelivery(deliveryList[0] || null)
         const bag = rowsFromStock(stock, priceMap)
 
         // Vendidas: só vendas CONCLUÍDAS no PDV que ainda não foram acertadas.
@@ -197,23 +198,31 @@ export default function ResellerConferencePage() {
   }, [resellerId, loadAttempt])
 
   // ---------------------------------------------------------------------
-  // Sessão no banco: carregar e aplicar sobre as rows (Bloco B, v0.0.416).
+  // Sessão no banco: carregar e aplicar sobre as rows (Bloco B).
   // Roda DEPOIS da carga de dados: primeiro as rows nascem do estoque/vendas,
-  // depois a sessão aberta (qualquer usuário/dispositivo) é mesclada por cima;
-  // sem sessão no banco, tenta importar o rascunho local da conferência
-  // anterior (rota import-local só importa se não houver sessão open).
+  // depois a sessão aberta (qualquer usuário/dispositivo) é mesclada por cima
+  // (applySessionToRows). Sem sessão no banco, importa o rascunho local da
+  // conferência anterior via rota import-local (só importa se não houver
+  // sessão open no banco).
   // ---------------------------------------------------------------------
   useEffect(() => {
     if (!resellerId || isLoading) return
     let cancelled = false
     ;(async () => {
       try {
-        const loaded = await returnSession.loadSession()
+        let loaded = await loadSession()
+        // Primeira abertura: sem sessão open no banco, importa o rascunho antigo
+        // do localStorage (rota import-local — o hook recusa se já houver sessão
+        // open, evitando sobrescrever o trabalho de outro usuário/dispositivo).
+        if (!loaded?.session) {
+          const imported = await returnSession.importLegacyDraftIfEmpty()
+          if (cancelled) return
+          if (imported) loaded = await loadSession()
+        }
         if (cancelled) return
-        if (loaded?.session && loaded.session.pieces?.length) {
-          setRows((prev) => applySessionToRows(prev, loaded.session!.pieces))
-        } else {
-          await returnSession.importLegacyDraftIfEmpty()
+        const session = loaded?.session || null
+        if (session) {
+          setRows((prev) => applySessionToRows(prev, session.pieces))
         }
       } catch {
         /* sessão é opcional: falha não bloqueia a conferência */
@@ -265,15 +274,44 @@ export default function ResellerConferencePage() {
             return prev
           }
         }
-        return moveDevolutionRows(prev, from, key, to)
+        const next = moveDevolutionRows(prev, from, key, to)
+        queueChange(next, [
+          {
+            action: 'move',
+            productId: row.productId,
+            productCode: row.code,
+            productName: row.description,
+            fromBucket: from,
+            toBucket: to,
+            detail: `${row.qty} un.`,
+          },
+        ])
+        return next
       })
     },
-    [possessionQtyByProduct, bagQtyByProduct, audioFlagsRef],
+    [possessionQtyByProduct, bagQtyByProduct, audioFlagsRef, queueChange],
   )
 
-  const handleToggleCharge = useCallback((key: string) => {
-    setRows((prev) => toggleDevolutionCharge(prev, key))
-  }, [])
+  const handleToggleCharge = useCallback(
+    (key: string) => {
+      setRows((prev) => {
+        const next = toggleDevolutionCharge(prev, key)
+        const row = next.extraviado.find((item) => item.key === key)
+        if (!row) return prev
+        queueChange(next, [
+          {
+            action: 'charge',
+            productId: row.productId,
+            productCode: row.code,
+            productName: row.description,
+            detail: (row.charged ?? true) ? 'Cobrar extravio' : 'Não cobrar extravio',
+          },
+        ])
+        return next
+      })
+    },
+    [queueChange],
+  )
 
   // ---------------------------------------------------------------------
   // Leitura (scanner por burst OU digitação manual + Enter)
@@ -367,7 +405,19 @@ export default function ResellerConferencePage() {
           } else {
             devolvidos.push(piece)
           }
-          return { ...prev, bag, devolvidos }
+          const next = { ...prev, bag, devolvidos }
+          queueChange(next, [
+            {
+              action: 'move',
+              productId: piece.productId,
+              productCode: piece.code,
+              productName: piece.description,
+              fromBucket: 'bag',
+              toBucket: 'devolvidos',
+              detail: 'Leitura de código de barras',
+            },
+          ])
+          return next
         })
 
         void playScanFeedback(audioFlagsRef.current, 'ok', product.code || code, product)
@@ -375,7 +425,7 @@ export default function ResellerConferencePage() {
         setIsProcessingScan(false)
       }
     },
-    [rows.bag, rows.vendidas, stockItems, audioFlagsRef, isProcessingScan],
+    [rows.bag, rows.vendidas, stockItems, audioFlagsRef, isProcessingScan, queueChange],
   )
 
   // Captura GLOBAL do leitor físico (rajada ~175ms com Enter virtual).
@@ -460,6 +510,9 @@ export default function ResellerConferencePage() {
             ? ` Pendência de ${formatCurrency(res.balance_due)} registrada para pagamento.`
             : ' Acerto totalmente quitado.'
         toast.success(`Devolução ${res.code} finalizada.${pendMsg}`)
+        // A sessão no banco registra o acerto finalizado (status finalized +
+        // return_ref), para que a lista "Acertos anteriores" o encontre.
+        await finalizeSession(res.return_id, `Acerto ${res.code} finalizado`)
         setRows(EMPTY_ROWS)
         setLastPiece(null)
         setLoadAttempt((attempt) => attempt + 1)
@@ -470,7 +523,7 @@ export default function ResellerConferencePage() {
         setIsFinalizing(false)
       }
     },
-    [rows, bagQty, resellerId, commissionPct],
+    [rows, bagQty, resellerId, commissionPct, finalizeSession],
   )
 
   // ---------------------------------------------------------------------
@@ -490,6 +543,11 @@ export default function ResellerConferencePage() {
       </div>
     )
   }
+
+  // ---------------------------------------------------------------------
+  // Aviso não-bloqueante: sessão aberta/atualizada por outro usuário
+  // ---------------------------------------------------------------------
+  const sessionWarning = returnSession.openedByOtherNotice
 
   return (
     <div className="max-w-7xl mx-auto space-y-5 p-4 md:p-6">
@@ -537,231 +595,245 @@ export default function ResellerConferencePage() {
             </div>
           )}
 
-          {/* 1) Retorno sonoro da leitura */}
-          <ScanAudioSelector value={audioFlags} onChange={changeAudioFlags} />
+          {/* Aviso de sessão aberta por outro usuário (não bloqueante) */}
+          {sessionWarning && (
+            <div
+              role="status"
+              className="p-3 rounded-xl border border-amber-300 bg-amber-50 flex items-center gap-2"
+            >
+              <Users className="h-4 w-4 text-amber-600 shrink-0" aria-hidden="true" />
+              <span className="text-xs text-amber-900 font-semibold">{sessionWarning}</span>
+              <span className="text-[10px] text-amber-800 font-normal">
+                — as posições abaixo já foram mescladas com o que essa pessoa deixou salvo.
+              </span>
+            </div>
+          )}
 
-          {/* 2) Campo de código: digitação manual OU leitor por burst (global) */}
-          <Card className="border-[#C6A664]/60 bg-[#FDFBF7]">
-            <CardContent className="p-4 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-[#7A5C2E] flex items-center gap-1.5">
-                  <Barcode className="h-4 w-4" />
-                  Código da peça
-                  <span className="text-[10px] font-normal text-[#2E7D4F] bg-emerald-100 px-1.5 py-0.5 rounded">
-                    Leitor ativo em toda a página
-                  </span>
-                </span>
-                <span className="text-[10px] text-[#6B655E]">
-                  Basta disparar o leitor — ou digite e pressione Enter
-                </span>
-              </div>
-              <div className="relative">
-                <Barcode className="absolute left-3 top-3 h-4 w-4 text-[#7A5C2E]" />
-                <Input
-                  value={scanInput}
-                  onChange={(e) => setScanInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      // Enter do LEITOR já foi processado pelo hook global
-                      // (defaultPrevented): a rajada vem completa pelo onScan.
-                      if (e.defaultPrevented) return
-                      e.preventDefault()
-                      void processScan(scanInput)
-                    }
-                  }}
-                  placeholder="Digite o código e pressione Enter..."
-                  className="pl-9 text-sm bg-white border-[#C6A664] focus-visible:ring-[#7A5C2E] font-mono h-10"
-                  aria-label="Código de barras da peça"
-                  autoComplete="off"
-                  inputMode="numeric"
-                />
-                {isProcessingScan && (
-                  <Loader2 className="absolute right-3 top-3 h-4 w-4 text-[#7A5C2E] animate-spin" />
+          {/* Histórico de ações da sessão (data/hora do servidor + autor) */}
+          <ReturnSessionEventLog events={returnSession.events} />
+        </>
+      )}
+
+      {/* 1) Retorno sonoro da leitura */}
+      <ScanAudioSelector value={audioFlags} onChange={changeAudioFlags} />
+
+      {/* 2) Campo de código: digitação manual OU leitor por burst (global) */}
+      <Card className="border-[#C6A664]/60 bg-[#FDFBF7]">
+        <CardContent className="p-4 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-[#7A5C2E] flex items-center gap-1.5">
+              <Barcode className="h-4 w-4" />
+              Código da peça
+              <span className="text-[10px] font-normal text-[#2E7D4F] bg-emerald-100 px-1.5 py-0.5 rounded">
+                Leitor ativo em toda a página
+              </span>
+            </span>
+            <span className="text-[10px] text-[#6B655E]">
+              Basta disparar o leitor — ou digite e pressione Enter
+            </span>
+          </div>
+          <div className="relative">
+            <Barcode className="absolute left-3 top-3 h-4 w-4 text-[#7A5C2E]" />
+            <Input
+              value={scanInput}
+              onChange={(e) => setScanInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  // Enter do LEITOR já foi processado pelo hook global
+                  // (defaultPrevented): a rajada vem completa pelo onScan.
+                  if (e.defaultPrevented) return
+                  e.preventDefault()
+                  void processScan(scanInput)
+                }
+              }}
+              placeholder="Digite o código e pressione Enter..."
+              className="pl-9 text-sm bg-white border-[#C6A664] focus-visible:ring-[#7A5C2E] font-mono h-10"
+              aria-label="Código de barras da peça"
+              autoComplete="off"
+              inputMode="numeric"
+            />
+            {isProcessingScan && (
+              <Loader2 className="absolute right-3 top-3 h-4 w-4 text-[#7A5C2E] animate-spin" />
+            )}
+          </div>
+          {scanAlert && (
+            <div
+              role="alert"
+              className="p-2 rounded-lg bg-red-100 border border-red-300 text-red-900 text-xs font-semibold flex items-center gap-2"
+            >
+              <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" />
+              <span>{scanAlert}</span>
+            </div>
+          )}
+          {ambiguousOptions && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-amber-50 border border-[#C6A664] text-[#2D2A26] text-xs space-y-2"
+            >
+              <p className="font-bold flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-[#7A5C2E] shrink-0" />
+                {ambiguousOptions.message}
+              </p>
+              <ul className="divide-y divide-[#E5DFD5]">
+                {ambiguousOptions.options.map((opt, idx) => (
+                  <li key={opt.variation_id || opt.id + '-' + idx} className="py-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleChooseAmbiguous(opt)}
+                      className="w-full text-left px-2 py-1.5 rounded-md hover:bg-[#F3EAD8] focus-visible:outline-2 focus-visible:outline-[#7A5C2E] flex items-center justify-between gap-2"
+                    >
+                      <span className="min-w-0">
+                        <span className="block font-bold truncate">
+                          {opt.description || 'Joia'}
+                          {opt.variacao ? (
+                            <span className="font-normal text-[#6B655E]"> — {opt.variacao}</span>
+                          ) : null}
+                        </span>
+                        <span className="block text-[10px] text-[#6B655E] font-mono">
+                          {opt.code || ambiguousOptions.code}
+                          {opt.variation_sku ? ' · ' + opt.variation_sku : ''}
+                          {typeof opt.quantity === 'number'
+                            ? ' · ' + opt.quantity + ' un. dispon.'
+                            : ''}
+                        </span>
+                      </span>
+                      <span className="font-bold text-[#7A5C2E] shrink-0">
+                        {formatCurrency(opt.selling_price || 0)}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* 3+4) Duas colunas: quadrado + lista da maleta | Devolvidos */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-7 space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {/* Quadrado grande: última peça lida (sempre quadrada e centralizada) */}
+            <div className="rounded-xl border border-[#E5DFD5] bg-white p-3 flex items-center justify-center">
+              <div className="w-full max-w-[280px] aspect-square rounded-lg overflow-hidden bg-[#FDFBF7] border border-[#E5DFD5] flex items-center justify-center">
+                {lastPiece?.photo ? (
+                  <img
+                    src={lastPiece.photo}
+                    alt={lastPiece.nome || 'Última peça lida'}
+                    width={280}
+                    height={280}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex flex-col items-center gap-2 text-[#A8A196] p-4 text-center">
+                    <Package className="h-10 w-10 text-[#C6A664]" aria-hidden="true" />
+                    <span className="text-xs">Leia uma peça para vê-la aqui</span>
+                  </div>
                 )}
               </div>
-              {scanAlert && (
-                <div
-                  role="alert"
-                  className="p-2 rounded-lg bg-red-100 border border-red-300 text-red-900 text-xs font-semibold flex items-center gap-2"
-                >
-                  <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" />
-                  <span>{scanAlert}</span>
-                </div>
-              )}
-              {ambiguousOptions && (
-                <div
-                  role="alert"
-                  className="p-3 rounded-lg bg-amber-50 border border-[#C6A664] text-[#2D2A26] text-xs space-y-2"
-                >
-                  <p className="font-bold flex items-center gap-2">
-                    <AlertTriangle className="h-4 w-4 text-[#7A5C2E] shrink-0" />
-                    {ambiguousOptions.message}
-                  </p>
-                  <ul className="divide-y divide-[#E5DFD5]">
-                    {ambiguousOptions.options.map((opt, idx) => (
-                      <li key={opt.variation_id || opt.id + '-' + idx} className="py-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleChooseAmbiguous(opt)}
-                          className="w-full text-left px-2 py-1.5 rounded-md hover:bg-[#F3EAD8] focus-visible:outline-2 focus-visible:outline-[#7A5C2E] flex items-center justify-between gap-2"
-                        >
-                          <span className="min-w-0">
-                            <span className="block font-bold truncate">
-                              {opt.description || 'Joia'}
-                              {opt.variacao ? (
-                                <span className="font-normal text-[#6B655E]">
-                                  {' '}
-                                  — {opt.variacao}
-                                </span>
-                              ) : null}
-                            </span>
-                            <span className="block text-[10px] text-[#6B655E] font-mono">
-                              {opt.code || ambiguousOptions.code}
-                              {opt.variation_sku ? ' · ' + opt.variation_sku : ''}
-                              {typeof opt.quantity === 'number'
-                                ? ' · ' + opt.quantity + ' un. dispon.'
-                                : ''}
-                            </span>
-                          </span>
-                          <span className="font-bold text-[#7A5C2E] shrink-0">
-                            {formatCurrency(opt.selling_price || 0)}
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* 3+4) Duas colunas: quadrado + lista da maleta | Devolvidos */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-7 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {/* Quadrado grande: última peça lida (sempre quadrada e centralizada) */}
-                <div className="rounded-xl border border-[#E5DFD5] bg-white p-3 flex items-center justify-center">
-                  <div className="w-full max-w-[280px] aspect-square rounded-lg overflow-hidden bg-[#FDFBF7] border border-[#E5DFD5] flex items-center justify-center">
-                    {lastPiece?.photo ? (
-                      <img
-                        src={lastPiece.photo}
-                        alt={lastPiece.nome || 'Última peça lida'}
-                        width={280}
-                        height={280}
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <div className="flex flex-col items-center gap-2 text-[#A8A196] p-4 text-center">
-                        <Package className="h-10 w-10 text-[#C6A664]" aria-hidden="true" />
-                        <span className="text-xs">Leia uma peça para vê-la aqui</span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-                {/* Nome + código + preço da última peça */}
-                <div className="rounded-xl border border-[#E5DFD5] bg-white p-4 flex flex-col justify-center gap-2 min-h-[200px]">
-                  {lastPiece ? (
-                    <>
-                      <p className="font-serif text-base font-bold text-[#2D2A26] leading-snug">
-                        {lastPiece.nome}
-                      </p>
-                      <p className="text-sm font-mono font-bold text-[#7A5C2E]">
-                        {lastPiece.codigo || '—'}
-                      </p>
-                      <p className="text-lg font-bold text-[#2D2A26]">
-                        {formatCurrency(lastPiece.preco)}
-                      </p>
-                    </>
-                  ) : (
-                    <p className="text-xs text-[#8C8275]">
-                      Nenhuma peça lida ainda. Os dados da última leitura (nome, código e preço da
-                      maleta de origem) aparecem aqui.
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {/* Lista da maleta: busca + pendentes (só posse, nunca vendidas) */}
-              <DevolutionTable
-                title={`Peças na maleta (${bagQty})`}
-                subtitle="Pendentes de destinação — valor total em posse na maleta de origem"
-                bucket="bag"
-                rows={bagList}
-                onMove={handleMove}
-                badge={
-                  <span className="text-[11px] font-bold text-[#7A5C2E]">
-                    {formatCurrency(bagValue)}
-                  </span>
-                }
-                emptyText={
-                  rows.bag.length === 0
-                    ? 'Nenhuma peça em posse nesta revendedora.'
-                    : 'Nenhuma peça da maleta corresponde à busca.'
-                }
-                moveOrder={['devolvidos', 'vendidas', 'extraviado']}
-              />
-              <div className="relative">
-                <Search className="absolute left-3 top-2.5 h-4 w-4 text-[#A8A196]" />
-                <Input
-                  value={searchText}
-                  onChange={(e) => setSearchText(e.target.value)}
-                  placeholder="Buscar na maleta por nome ou código..."
-                  className="pl-9 text-xs bg-white"
-                  aria-label="Buscar peça na maleta por nome ou código"
-                />
-              </div>
             </div>
-
-            {/* Coluna direita: Devolvidos */}
-            <div className="lg:col-span-5">
-              <DevolutionTable
-                title={`Devolver (${rows.devolvidos.reduce((acc, r) => acc + r.qty, 0)})`}
-                subtitle="Peças lidas nesta sessão — voltam ao estoque físico ao finalizar"
-                bucket="devolvidos"
-                rows={rows.devolvidos}
-                onMove={handleMove}
-                emptyText="Leia uma peça ou mova da maleta para cá."
-                moveOrder={['bag', 'vendidas', 'extraviado']}
-              />
+            {/* Nome + código + preço da última peça */}
+            <div className="rounded-xl border border-[#E5DFD5] bg-white p-4 flex flex-col justify-center gap-2 min-h-[200px]">
+              {lastPiece ? (
+                <>
+                  <p className="font-serif text-base font-bold text-[#2D2A26] leading-snug">
+                    {lastPiece.nome}
+                  </p>
+                  <p className="text-sm font-mono font-bold text-[#7A5C2E]">
+                    {lastPiece.codigo || '—'}
+                  </p>
+                  <p className="text-lg font-bold text-[#2D2A26]">
+                    {formatCurrency(lastPiece.preco)}
+                  </p>
+                </>
+              ) : (
+                <p className="text-xs text-[#8C8275]">
+                  Nenhuma peça lida ainda. Os dados da última leitura (nome, código e preço da
+                  maleta de origem) aparecem aqui.
+                </p>
+              )}
             </div>
           </div>
 
-          {/* Vendidas: PDV concluído ainda não acertado */}
+          {/* Lista da maleta: busca + pendentes (só posse, nunca vendidas) */}
           <DevolutionTable
-            title={`Vendidas (${rows.vendidas.reduce((acc, r) => acc + r.qty, 0)})`}
-            subtitle="Vendas concluídas no PDV desta revendedora, ainda não acertadas"
-            bucket="vendidas"
-            rows={rows.vendidas}
+            title={`Peças na maleta (${bagQty})`}
+            subtitle="Pendentes de destinação — valor total em posse na maleta de origem"
+            bucket="bag"
+            rows={bagList}
             onMove={handleMove}
-            emptyText="Nenhuma venda do PDV pendente de acerto."
-            moveOrder={['bag', 'devolvidos', 'extraviado']}
+            badge={
+              <span className="text-[11px] font-bold text-[#7A5C2E]">
+                {formatCurrency(bagValue)}
+              </span>
+            }
+            emptyText={
+              rows.bag.length === 0
+                ? 'Nenhuma peça em posse nesta revendedora.'
+                : 'Nenhuma peça da maleta corresponde à busca.'
+            }
+            moveOrder={['devolvidos', 'vendidas', 'extraviado']}
           />
+          <div className="relative">
+            <Search className="absolute left-3 top-2.5 h-4 w-4 text-[#A8A196]" />
+            <Input
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder="Buscar na maleta por nome ou código..."
+              className="pl-9 text-xs bg-white"
+              aria-label="Buscar peça na maleta por nome ou código"
+            />
+          </div>
+        </div>
 
-          {/* Extraviado: cobrar ou não cobrar */}
+        {/* Coluna direita: Devolvidos */}
+        <div className="lg:col-span-5">
           <DevolutionTable
-            title={`Extraviado (${rows.extraviado.reduce((acc, r) => acc + r.qty, 0)})`}
-            subtitle="Peças sem destinação — escolha cobrar o valor integral ou não cobrar"
-            bucket="extraviado"
-            rows={rows.extraviado}
+            title={`Devolver (${rows.devolvidos.reduce((acc, r) => acc + r.qty, 0)})`}
+            subtitle="Peças lidas nesta sessão — voltam ao estoque físico ao finalizar"
+            bucket="devolvidos"
+            rows={rows.devolvidos}
             onMove={handleMove}
-            onToggleCharge={handleToggleCharge}
-            emptyText="Mova para cá peças perdidas ou não devolvidas."
-            moveOrder={['bag', 'devolvidos', 'vendidas']}
+            emptyText="Leia uma peça ou mova da maleta para cá."
+            moveOrder={['bag', 'vendidas', 'extraviado']}
           />
+        </div>
+      </div>
 
-          {/* Financeiro: BLOQUEADO enquanto houver peças na maleta */}
-          <FinanceiroAcertoCard
-            locked={financeLocked}
-            lockedBagQty={bagQty}
-            resellerName={reseller?.name || ''}
-            finance={finance}
-            commissionPct={commissionPct}
-            onCommissionChange={setCommissionPct}
-            onFinalize={handleFinalize}
-            isFinalizing={isFinalizing}
-          />
-        </>
-      )}
+      {/* Vendidas: PDV concluído ainda não acertado */}
+      <DevolutionTable
+        title={`Vendidas (${rows.vendidas.reduce((acc, r) => acc + r.qty, 0)})`}
+        subtitle="Vendas concluídas no PDV desta revendedora, ainda não acertadas"
+        bucket="vendidas"
+        rows={rows.vendidas}
+        onMove={handleMove}
+        emptyText="Nenhuma venda do PDV pendente de acerto."
+        moveOrder={['bag', 'devolvidos', 'extraviado']}
+      />
+
+      {/* Extraviado: cobrar ou não cobrar */}
+      <DevolutionTable
+        title={`Extraviado (${rows.extraviado.reduce((acc, r) => acc + r.qty, 0)})`}
+        subtitle="Peças sem destinação — escolha cobrar o valor integral ou não cobrar"
+        bucket="extraviado"
+        rows={rows.extraviado}
+        onMove={handleMove}
+        onToggleCharge={handleToggleCharge}
+        emptyText="Mova para cá peças perdidas ou não devolvidas."
+        moveOrder={['bag', 'devolvidos', 'vendidas']}
+      />
+
+      {/* Financeiro: BLOQUEADO enquanto houver peças na maleta */}
+      <FinanceiroAcertoCard
+        locked={financeLocked}
+        lockedBagQty={bagQty}
+        resellerName={reseller?.name || ''}
+        finance={finance}
+        commissionPct={commissionPct}
+        onCommissionChange={setCommissionPct}
+        onFinalize={handleFinalize}
+        isFinalizing={isFinalizing}
+      />
     </div>
   )
 }
