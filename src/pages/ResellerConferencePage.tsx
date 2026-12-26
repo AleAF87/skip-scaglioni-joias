@@ -18,7 +18,7 @@ import { resellerService } from '@/services/resellerService'
 import { resellerStockService } from '@/services/resellerStockService'
 import { productService } from '@/services/productService'
 import { Reseller, ResellerSale, ResellerStockItem, ResellerDelivery, Product } from '@/types'
-import { formatCurrency } from '@/lib/formatters'
+import { formatCurrency, formatDateTime } from '@/lib/formatters'
 import { getProductFullName } from '@/types/labelContent'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -44,6 +44,10 @@ import {
   DevolutionRows,
 } from '@/lib/resellerDevolution'
 import { FinanceiroAcertoCard, PaymentEntry } from '@/components/resellers/FinanceiroAcertoCard'
+import { ReturnSessionEventLog } from '@/components/resellers/ReturnSessionEventLog'
+import { useReturnSession } from '@/hooks/useReturnSession'
+import { applySessionToRows } from '@/services/returnSessionService'
+import { Info } from 'lucide-react'
 
 const SCAN_MIN_LENGTH = 3
 
@@ -108,6 +112,21 @@ export default function ResellerConferencePage() {
 
   const { user } = useAuth()
   const { audioFlags, audioFlagsRef, changeAudioFlags } = useScanAudio(user?.id)
+
+  // ---------------------------------------------------------------------
+  // Sessão de devolução no banco (Bloco B, v0.0.416): load, autosave,
+  // eventos, aviso de sessão aberta por outro usuário e import-local.
+  // ---------------------------------------------------------------------
+  // Maleta de origem em state (o hook de sessão grava no autosave) — espelha
+  // o deliveryRef preenchido na carga abaixo.
+  const [originDelivery, setOriginDelivery] = useState<ResellerDelivery | null>(null)
+  const returnSession = useReturnSession(resellerId, {
+    currentUserName: user?.name || '',
+    deliveryId: originDelivery?.id,
+    deliveryCode: originDelivery?.code,
+  })
+  const { queueChange, importLegacyDraftIfEmpty } = returnSession
+  const sessionImportAttemptRef = useRef(false)
 
   // ---------------------------------------------------------------------
   // Carga: revendedora, posse, maletas (preço de origem), vendas do PDV
@@ -176,6 +195,35 @@ export default function ResellerConferencePage() {
       cancelled = true
     }
   }, [resellerId, loadAttempt])
+
+  // ---------------------------------------------------------------------
+  // Sessão no banco: carregar e aplicar sobre as rows (Bloco B, v0.0.416).
+  // Roda DEPOIS da carga de dados: primeiro as rows nascem do estoque/vendas,
+  // depois a sessão aberta (qualquer usuário/dispositivo) é mesclada por cima;
+  // sem sessão no banco, tenta importar o rascunho local da conferência
+  // anterior (rota import-local só importa se não houver sessão open).
+  // ---------------------------------------------------------------------
+  useEffect(() => {
+    if (!resellerId || isLoading) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const loaded = await returnSession.loadSession()
+        if (cancelled) return
+        if (loaded?.session && loaded.session.pieces?.length) {
+          setRows((prev) => applySessionToRows(prev, loaded.session!.pieces))
+        } else {
+          await returnSession.importLegacyDraftIfEmpty()
+        }
+      } catch {
+        /* sessão é opcional: falha não bloqueia a conferência */
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resellerId, isLoading])
 
   // ---------------------------------------------------------------------
   // Posse total por produto (validação: devolver não passa do saldo em posse)
