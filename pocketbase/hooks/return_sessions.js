@@ -1,6 +1,7 @@
-// Hook de sessão de devolução de revendedora (v0.0.414)
+// Hook de sessão de devolução de revendedora (v0.0.415)
 // Segue o padrão INLINE do reseller_stock_operations.js — JSVM do Skip Cloud:
-// nada de require global/local, nada de object spread em literais.
+// NADA de declarações top-level (o erro de scoping v0.0.414 veio de 'rsJson');
+// cada callback routerAdd carrega toda a sua lógica dentro do próprio corpo.
 //
 // Rotas (todas POST, autenticadas):
 // 1. POST /backend/v1/return-session/load    -> sessão aberta da revendedora (ou null) + eventos recentes
@@ -11,21 +12,17 @@
 // 6. POST /backend/v1/return-session/import-local -> importa rascunho do localStorage p/ o banco
 // 7. POST /backend/v1/return-session/by-reseller-list -> lista de acertos anteriores (inclui quitados)
 
-function rsJson(e, status, payload) {
-  return e.json(status, payload)
-}
-
 // ---- 1. LOAD -------------------------------------------------------------
 routerAdd(
   'POST',
   '/backend/v1/return-session/load',
   (e) => {
     const authUser = e.auth
-    if (!authUser) return rsJson(e, 401, { error: 'Não autorizado.' })
+    if (!authUser) return e.json(401, { error: 'Não autorizado.' })
 
     const body = e.requestInfo().body || {}
     const resellerId = body.reseller_id
-    if (!resellerId) return rsJson(e, 400, { error: 'Revendedora não informada.' })
+    if (!resellerId) return e.json(400, { error: 'Revendedora não informada.' })
 
     try {
       const role = authUser.getString('role')
@@ -33,7 +30,7 @@ routerAdd(
       const reseller = $app.findRecordById('resellers', resellerId)
       const isOwner = reseller.getString('user') === authUser.id
       if (!isTeam && !isOwner) {
-        return rsJson(e, 403, { error: 'Você não tem permissão nesta devolução.' })
+        return e.json(403, { error: 'Você não tem permissão nesta devolução.' })
       }
 
       // Sessão aberta mais recente da revendedora (uma por revendedora).
@@ -110,7 +107,7 @@ routerAdd(
         console.log('return-session/load: falha ao ler acertos: ' + retErr)
       }
 
-      return rsJson(e, 200, {
+      return e.json(200, {
         success: true,
         session: session
           ? {
@@ -135,7 +132,7 @@ routerAdd(
       })
     } catch (err) {
       console.log('Erro em return-session/load: ' + (err.message || err))
-      return rsJson(e, 400, { error: err.message || 'Falha ao carregar sessão de devolução.' })
+      return e.json(400, { error: err.message || 'Falha ao carregar sessão de devolução.' })
     }
   },
   $apis.requireAuth(),
@@ -147,25 +144,25 @@ routerAdd(
   '/backend/v1/return-session/upsert',
   (e) => {
     const authUser = e.auth
-    if (!authUser) return rsJson(e, 401, { error: 'Não autorizado.' })
+    if (!authUser) return e.json(401, { error: 'Não autorizado.' })
 
     const role = authUser.getString('role')
     if (role !== 'superadmin' && role !== 'admin' && role !== 'operator') {
-      return rsJson(e, 403, { error: 'Apenas a equipe pode iniciar/editar a devolução.' })
+      return e.json(403, { error: 'Apenas a equipe pode iniciar/editar a devolução.' })
     }
 
     const body = e.requestInfo().body || {}
     const resellerId = body.reseller_id
-    if (!resellerId) return rsJson(e, 400, { error: 'Revendedora não informada.' })
+    if (!resellerId) return e.json(400, { error: 'Revendedora não informada.' })
     const piecesJson =
       typeof body.pieces === 'string' ? body.pieces : JSON.stringify(body.pieces || [])
     if (piecesJson.length > 900000) {
-      return rsJson(e, 400, { error: 'Sessão grande demais para salvar.' })
+      return e.json(400, { error: 'Sessão grande demais para salvar.' })
     }
 
     try {
-      const reseller = $app.findRecordById('resellers', resellerId)
       const actorName = authUser.getString('name') || 'Equipe'
+      const reseller = $app.findRecordById('resellers', resellerId)
       let result = null
       $app.runInTransaction((txApp) => {
         let session = null
@@ -191,7 +188,6 @@ routerAdd(
         session.set('updated_by_name', actorName)
         if (body.delivery_ref) session.set('delivery_ref', body.delivery_ref)
         if (body.delivery_code) session.set('delivery_code', body.delivery_code)
-        if (body.imported_from_local) session.set('reopened', session.getBool('reopened'))
         txApp.save(session)
         result = {
           session_id: session.id,
@@ -202,10 +198,10 @@ routerAdd(
           status: session.getString('status'),
         }
       })
-      return rsJson(e, 200, { success: true, session: result })
+      return e.json(200, { success: true, session: result })
     } catch (err) {
       console.log('Erro em return-session/upsert: ' + (err.message || err))
-      return rsJson(e, 400, { error: err.message || 'Falha ao salvar sessão de devolução.' })
+      return e.json(400, { error: err.message || 'Falha ao salvar sessão de devolução.' })
     }
   },
   $apis.requireAuth(),
@@ -217,32 +213,29 @@ routerAdd(
   '/backend/v1/return-session/log',
   (e) => {
     const authUser = e.auth
-    if (!authUser) return rsJson(e, 401, { error: 'Não autorizado.' })
+    if (!authUser) return e.json(401, { error: 'Não autorizado.' })
 
     const role = authUser.getString('role')
     if (role !== 'superadmin' && role !== 'admin' && role !== 'operator') {
-      return rsJson(e, 403, { error: 'Apenas a equipe pode registrar ações da devolução.' })
+      return e.json(403, { error: 'Apenas a equipe pode registrar ações da devolução.' })
     }
 
     const body = e.requestInfo().body || {}
     const resellerId = body.reseller_id
-    if (!resellerId) return rsJson(e, 400, { error: 'Revendedora não informada.' })
-
-    // aceita um evento único ou uma lista (batch do autosave)
-    const single = {
-      action: body.action,
-      product_id: body.product_id,
-      product_code: body.product_code,
-      product_name: body.product_name,
-      from_bucket: body.from_bucket,
-      to_bucket: body.to_bucket,
-      detail: body.detail,
-    }
-    const batch = Array.isArray(body.events) ? body.events : [single]
+    if (!resellerId) return e.json(400, { error: 'Revendedora não informada.' })
 
     try {
-      const reseller = $app.findRecordById('resellers', resellerId)
       const actorName = authUser.getString('name') || 'Equipe'
+      const single = {
+        action: body.action,
+        product_id: body.product_id,
+        product_code: body.product_code,
+        product_name: body.product_name,
+        from_bucket: body.from_bucket,
+        to_bucket: body.to_bucket,
+        detail: body.detail,
+      }
+      const batch = Array.isArray(body.events) ? body.events : [single]
       const savedIds = []
       $app.runInTransaction((txApp) => {
         // Garante sessão open (o autosave cria antes, mas log sozinho também deve funcionar)
@@ -288,10 +281,10 @@ routerAdd(
           savedIds.push(rec.id)
         }
       })
-      return rsJson(e, 200, { success: true, saved: savedIds.length, ids: savedIds })
+      return e.json(200, { success: true, saved: savedIds.length, ids: savedIds })
     } catch (err) {
       console.log('Erro em return-session/log: ' + (err.message || err))
-      return rsJson(e, 400, { error: err.message || 'Falha ao registrar ação da devolução.' })
+      return e.json(400, { error: err.message || 'Falha ao registrar ação da devolução.' })
     }
   },
   $apis.requireAuth(),
@@ -303,16 +296,16 @@ routerAdd(
   '/backend/v1/return-session/finalize',
   (e) => {
     const authUser = e.auth
-    if (!authUser) return rsJson(e, 401, { error: 'Não autorizado.' })
+    if (!authUser) return e.json(401, { error: 'Não autorizado.' })
 
     const role = authUser.getString('role')
     if (role !== 'superadmin' && role !== 'admin' && role !== 'operator') {
-      return rsJson(e, 403, { error: 'Apenas a equipe pode finalizar a devolução.' })
+      return e.json(403, { error: 'Apenas a equipe pode finalizar a devolução.' })
     }
 
     const body = e.requestInfo().body || {}
     const resellerId = body.reseller_id
-    if (!resellerId) return rsJson(e, 400, { error: 'Revendedora não informada.' })
+    if (!resellerId) return e.json(400, { error: 'Revendedora não informada.' })
 
     try {
       const actorName = authUser.getString('name') || 'Equipe'
@@ -344,14 +337,13 @@ routerAdd(
         rec.set('actor', authUser.id)
         rec.set('actor_name', actorName)
         rec.set('detail', 'Acerto finalizado' + (body.summary ? ' — ' + String(body.summary) : ''))
-        if (returnRef) rec.set('product_id', '')
         rec.set('after_reopen', session.getBool('reopened'))
         txApp.save(rec)
       })
-      return rsJson(e, 200, { success: true })
+      return e.json(200, { success: true })
     } catch (err) {
       console.log('Erro em return-session/finalize: ' + (err.message || err))
-      return rsJson(e, 400, { error: err.message || 'Falha ao finalizar sessão de devolução.' })
+      return e.json(400, { error: err.message || 'Falha ao finalizar sessão de devolução.' })
     }
   },
   $apis.requireAuth(),
@@ -363,16 +355,16 @@ routerAdd(
   '/backend/v1/return-session/reopen',
   (e) => {
     const authUser = e.auth
-    if (!authUser) return rsJson(e, 401, { error: 'Não autorizado.' })
+    if (!authUser) return e.json(401, { error: 'Não autorizado.' })
 
     const role = authUser.getString('role')
     if (role !== 'superadmin' && role !== 'admin') {
-      return rsJson(e, 403, { error: 'Apenas administradores podem reabrir um acerto.' })
+      return e.json(403, { error: 'Apenas administradores podem reabrir um acerto.' })
     }
 
     const body = e.requestInfo().body || {}
     const returnId = body.return_id
-    if (!returnId) return rsJson(e, 400, { error: 'Acerto não informado.' })
+    if (!returnId) return e.json(400, { error: 'Acerto não informado.' })
 
     try {
       const actorName = authUser.getString('name') || 'Equipe'
@@ -426,10 +418,10 @@ routerAdd(
 
         sessionPayload = { session_id: session.id, reseller: resellerId }
       })
-      return rsJson(e, 200, { success: true, session: sessionPayload })
+      return e.json(200, { success: true, session: sessionPayload })
     } catch (err) {
       console.log('Erro em return-session/reopen: ' + (err.message || err))
-      return rsJson(e, 400, { error: err.message || 'Falha ao reabrir acerto.' })
+      return e.json(400, { error: err.message || 'Falha ao reabrir acerto.' })
     }
   },
   $apis.requireAuth(),
@@ -441,18 +433,18 @@ routerAdd(
   '/backend/v1/return-session/import-local',
   (e) => {
     const authUser = e.auth
-    if (!authUser) return rsJson(e, 401, { error: 'Não autorizado.' })
+    if (!authUser) return e.json(401, { error: 'Não autorizado.' })
 
     const role = authUser.getString('role')
     if (role !== 'superadmin' && role !== 'admin' && role !== 'operator') {
-      return rsJson(e, 403, { error: 'Apenas a equipe pode importar o rascunho local.' })
+      return e.json(403, { error: 'Apenas a equipe pode importar o rascunho local.' })
     }
 
     const body = e.requestInfo().body || {}
     const resellerId = body.reseller_id
     const piecesJson =
       typeof body.pieces === 'string' ? body.pieces : JSON.stringify(body.pieces || [])
-    if (!resellerId) return rsJson(e, 400, { error: 'Revendedora não informada.' })
+    if (!resellerId) return e.json(400, { error: 'Revendedora não informada.' })
 
     try {
       const actorName = authUser.getString('name') || 'Equipe'
@@ -496,10 +488,10 @@ routerAdd(
 
         result = { session_id: session.id, imported: true, pieces: piecesJson }
       })
-      return rsJson(e, 200, { success: true, session: result })
+      return e.json(200, { success: true, session: result })
     } catch (err) {
       console.log('Erro em return-session/import-local: ' + (err.message || err))
-      return rsJson(e, 400, { error: err.message || 'Falha ao importar rascunho local.' })
+      return e.json(400, { error: err.message || 'Falha ao importar rascunho local.' })
     }
   },
   $apis.requireAuth(),
@@ -511,11 +503,11 @@ routerAdd(
   '/backend/v1/return-session/by-reseller-list',
   (e) => {
     const authUser = e.auth
-    if (!authUser) return rsJson(e, 401, { error: 'Não autorizado.' })
+    if (!authUser) return e.json(401, { error: 'Não autorizado.' })
 
     const body = e.requestInfo().body || {}
     const resellerId = body.reseller_id
-    if (!resellerId) return rsJson(e, 400, { error: 'Revendedora não informada.' })
+    if (!resellerId) return e.json(400, { error: 'Revendedora não informada.' })
 
     try {
       const role = authUser.getString('role')
@@ -523,7 +515,7 @@ routerAdd(
       const reseller = $app.findRecordById('resellers', resellerId)
       const isOwner = reseller.getString('user') === authUser.id
       if (!isTeam && !isOwner) {
-        return rsJson(e, 403, { error: 'Você não tem permissão nesta lista.' })
+        return e.json(403, { error: 'Você não tem permissão nesta lista.' })
       }
 
       const retList = $app.findRecordsByFilter(
@@ -550,10 +542,10 @@ routerAdd(
           delivery_code: r.getString('delivery_code'),
         })
       }
-      return rsJson(e, 200, { success: true, settlements: settlements })
+      return e.json(200, { success: true, settlements: settlements })
     } catch (err) {
       console.log('Erro em return-session/by-reseller-list: ' + (err.message || err))
-      return rsJson(e, 400, { error: err.message || 'Falha ao listar acertos.' })
+      return e.json(400, { error: err.message || 'Falha ao listar acertos.' })
     }
   },
   $apis.requireAuth(),
