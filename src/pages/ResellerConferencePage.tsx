@@ -46,6 +46,11 @@ import {
 } from '@/lib/resellerDevolution'
 import { FinanceiroAcertoCard, PaymentEntry } from '@/components/resellers/FinanceiroAcertoCard'
 import { ReturnSessionEventLog } from '@/components/resellers/ReturnSessionEventLog'
+import {
+  DevolutionPrintModal,
+  type DevolutionPrintModel,
+} from '@/components/resellers/DevolutionPrintModal'
+import { Printer } from 'lucide-react'
 import { useReturnSession } from '@/hooks/useReturnSession'
 import { applySessionToRows } from '@/services/returnSessionService'
 import { ReturnSessionRecord } from '@/services/returnSessionService'
@@ -467,6 +472,8 @@ export default function ResellerConferencePage() {
   const financeLocked = bagQty > 0
   const [commissionPct, setCommissionPct] = useState(40)
   const [isFinalizing, setIsFinalizing] = useState(false)
+  // C3: impressão Romaneio/Termo com o estado atual das tabelas.
+  const [isPrintOpen, setIsPrintOpen] = useState(false)
 
   // Comissão inicial: a cadastrada da revendedora, quando couber nas opções.
   useEffect(() => {
@@ -478,6 +485,53 @@ export default function ResellerConferencePage() {
     () => computeDevolutionFinance(rows, commissionPct, { value: bagValue, qty: bagQty }),
     [rows, commissionPct, bagValue, bagQty],
   )
+
+  // ---------------------------------------------------------------------
+  // C3: impressão Romaneio/Termo — modelo com o estado ATUAL das tabelas
+  // (maleta / Devolver / Vendidas / Extraviado), com valores.
+  // ---------------------------------------------------------------------
+  const printModel = useMemo<DevolutionPrintModel>(() => {
+    const toRows = (list: DevolutionRow[]): DevolutionPrintModel['groups'][number]['rows'] =>
+      list.map((item, i) => ({
+        rowKey: item.key || `${item.productId}-${item.variationId || ''}-${i}`,
+        code: item.code || item.variationId || '—',
+        description: item.description || '—',
+        variacao: item.variacao || null,
+        qty: item.qty,
+        unitPrice: item.price,
+        value: Math.round(item.price * item.qty * 100) / 100,
+        photo: item.photo || null,
+      }))
+    const today = new Date().toLocaleDateString('pt-BR')
+    return {
+      documentTitle: 'Romaneio de Devolução / Conferência',
+      code: originDelivery?.code || returnSession.session?.return_ref || '—',
+      dateLabel: today,
+      resellerName: reseller?.name || '—',
+      resellerDocument: reseller?.document || undefined,
+      resellerPhone: reseller?.phone || undefined,
+      resellerCity: reseller?.city || undefined,
+      resellerState: reseller?.state || undefined,
+      groups: [
+        { label: 'Peças na maleta (em posse)', rows: toRows(rows.bag) },
+        { label: 'Devolver', valueClass: 'text-emerald-700', rows: toRows(rows.devolvidos) },
+        { label: 'Vendidas', rows: toRows(rows.vendidas) },
+        {
+          label: 'Extraviado',
+          valueClass: 'text-red-700',
+          rows: toRows(rows.extraviado),
+        },
+      ],
+      financeLines: [
+        { label: 'Valor em posse (maleta)', value: formatCurrency(finance.bagTotalValue) },
+        { label: 'Vendidas — devido (c/ comissão)', value: formatCurrency(finance.soldDueValue) },
+        { label: 'Extraviadas cobradas', value: formatCurrency(finance.lostChargedValue) },
+        { label: 'Valor pendente de devolução', value: formatCurrency(finance.pendingValue) },
+        { label: 'Total devido', value: formatCurrency(finance.dueValue), highlight: true },
+      ],
+      termText: undefined,
+    }
+  }, [rows, reseller, originDelivery, returnSession.session, finance])
 
   // ---------------------------------------------------------------------
   // Fechamento: processReturn com comissão + pagamentos da sessão
@@ -567,6 +621,18 @@ export default function ResellerConferencePage() {
           Leia ou digite o código de cada peça devolvida. Vendidas no PDV e extravios ficam nas
           tabelas abaixo.
         </p>
+      </div>
+
+      {/* C3: impressão Romaneio/Termo com o estado atual das tabelas */}
+      <div className="flex justify-end">
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => setIsPrintOpen(true)}
+          className="text-xs border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8]"
+        >
+          <Printer className="h-3.5 w-3.5" /> Imprimir
+        </Button>
       </div>
 
       {isLoading ? (
@@ -833,6 +899,13 @@ export default function ResellerConferencePage() {
         onCommissionChange={setCommissionPct}
         onFinalize={handleFinalize}
         isFinalizing={isFinalizing}
+      />
+
+      {/* C3: impressão Romaneio/Termo */}
+      <DevolutionPrintModal
+        isOpen={isPrintOpen}
+        model={printModel}
+        onClose={() => setIsPrintOpen(false)}
       />
     </div>
   )

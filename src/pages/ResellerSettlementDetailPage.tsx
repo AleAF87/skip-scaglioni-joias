@@ -15,6 +15,7 @@ import {
   CircleAlert,
   Loader2,
   LockOpen,
+  Printer,
   RefreshCw,
   Wallet,
 } from 'lucide-react'
@@ -36,6 +37,10 @@ import type {
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { ResellerSettlementPaymentsCard } from '@/components/resellers/SettlementPaymentsCard'
+import {
+  DevolutionPrintModal,
+  type DevolutionPrintModel,
+} from '@/components/resellers/DevolutionPrintModal'
 import {
   EMPTY_GROUPS,
   buildVendidasFromSales,
@@ -129,6 +134,8 @@ export default function ResellerSettlementDetailPage() {
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [isReopening, setIsReopening] = useState(false)
+  const [printModel, setPrintModel] = useState<DevolutionPrintModel | null>(null)
+  const [isPrintOpen, setIsPrintOpen] = useState(false)
 
   const backTo = searchParams.get('from') || '/revendedoras/devolucoes-pendencias'
   const backToWithReseller =
@@ -241,6 +248,57 @@ export default function ResellerSettlementDetailPage() {
       extraviadasNaoCobradas: withPhoto(groups.extraviadasNaoCobradas),
     }
   }, [groups, photoUrls])
+
+  /** C3: monta o modelo de impressão (Romaneio/Termo) com os dados do acerto. */
+  const printDocument = useMemo<DevolutionPrintModel | null>(() => {
+    if (!ret) return null
+    const toRows = (
+      rows: SettlementPositionRow[],
+    ): DevolutionPrintModel['groups'][number]['rows'] =>
+      rows.map((r, i) => ({
+        rowKey: `${r.product_id}-${r.variation_sku || r.variacao || ''}-${i}`,
+        code: r.code,
+        description: r.description,
+        variacao: r.variacao || r.variation_sku || null,
+        qty: r.qty,
+        unitPrice: r.unit_price,
+        value: r.value,
+        photo: r.photo,
+      }))
+    return {
+      documentTitle: `Romaneio de Devolução / Acerto ${ret.code || ret.id}`,
+      code: ret.code || ret.id,
+      dateLabel: ret.created?.slice(0, 10).split('-').reverse().join('/') || '—',
+      resellerName: reseller?.name || '—',
+      resellerDocument: reseller?.document || undefined,
+      resellerPhone: reseller?.phone || undefined,
+      resellerCity: reseller?.city || undefined,
+      resellerState: reseller?.state || undefined,
+      groups: [
+        {
+          label: 'Devolvidas',
+          valueClass: 'text-emerald-700',
+          rows: toRows(decoratedGroups.devolvidas),
+        },
+        { label: 'Vendidas', rows: toRows(decoratedGroups.vendidas) },
+        {
+          label: 'Extraviadas cobradas',
+          valueClass: 'text-red-700',
+          rows: toRows(decoratedGroups.extraviadasCobradas),
+        },
+        {
+          label: 'Extraviadas não cobradas',
+          valueClass: 'text-[#8C8275]',
+          rows: toRows(decoratedGroups.extraviadasNaoCobradas),
+        },
+      ],
+      financeLines: [
+        { label: 'Total do acerto', value: formatCurrency(financial.totalDue) },
+        { label: 'Total pago', value: formatCurrency(financial.totalPaid) },
+        { label: 'Saldo em aberto', value: formatCurrency(financial.balanceDue), highlight: true },
+      ],
+    }
+  }, [ret, reseller, decoratedGroups, financial])
 
   /** C1: reabre o acerto finalizado — cria sessão 'open' com as posições. */
   const handleReopen = useCallback(async () => {
@@ -397,6 +455,15 @@ export default function ResellerSettlementDetailPage() {
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setIsPrintOpen(true)}
+            disabled={!printDocument}
+            className="text-xs border-[#C6A664] text-[#7A5C2E] hover:bg-[#F3EAD8]"
+          >
+            <Printer className="h-3.5 w-3.5" /> Imprimir
+          </Button>
           {isAdmin && (
             <Button
               size="sm"
@@ -508,6 +575,13 @@ export default function ResellerSettlementDetailPage() {
         settled={settled}
         onUpdated={handlePaid}
         canManage={canManageInternal}
+      />
+
+      {/* C3: impressão Romaneio/Termo com as posições do acerto */}
+      <DevolutionPrintModal
+        isOpen={isPrintOpen}
+        model={printDocument}
+        onClose={() => setIsPrintOpen(false)}
       />
     </div>
   )
