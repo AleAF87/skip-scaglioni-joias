@@ -1,200 +1,305 @@
+import { pb } from '@/lib/pocketbase/client'
+import type { DevolutionBucket, DevolutionRow } from '@/components/resellers/DevolucaoTables'
+
 /**
- * Serviço da sessão de devolução (v0.0.414) — substitui o localStorage.
- *
- * A sessão é COMPARTILHADA: uma linha `open` por revendedora em
- * return_sessions, carregada por qualquer usuário que abrir a página.
- * Autosave com debounce (rajada do leitor USB agrupada após a pausa).
- *
- * O log de eventos é escrito pelo BACKEND nas rotas de sessão
- * (pocketbase/hooks/reseller_session_routes.js) — o frontend nunca grava em
- * return_event_log diretamente (createRule null).
+ * Sessão de devolução por revendedora (v0.0.414).
+ * O estado da conferência vive no banco (coleção return_sessions), compartilhado
+ * entre usuários/dispositivos; cada ação de peça vira um evento em
+ * return_event_log com data/hora DO SERVIDOR e autor. A escrita passa SEMPRE
+ * pelas rotas do hook return_sessions.js (as coleções são só list/view no cliente).
  */
-import pb from '@/lib/pocketbase/client'
-import type { DevolutionRow, DevolutionBucket } from '@/lib/resellerDevolution'
-import { devolutionRowKey } from '@/lib/resellerDevolution'
-import type { ReturnSession, ReturnEventLog } from '@/types'
 
 export type SessionStatus = 'open' | 'finalized'
 
+export interface SessionPiece extends DevolutionRow {
+  bucket: DevolutionBucket
+}
+
+export interface ReturnSessionRecord {
+  id: string
+  status: SessionStatus
+  pieces: SessionPiece[]
+  delivery_ref: string
+  delivery_code: string
+  return_ref: string
+  reopened: boolean
+  opened_by_name: string
+  updated_by_name: string
+  created: string
+  updated: string
+}
+
+export interface ReturnEventRecord {
+  id: string
+  action: string
+  product_id: string
+  product_code: string
+  product_name: string
+  from_bucket: string
+  to_bucket: string
+  actor_name: string
+  detail: string
+  after_reopen: boolean
+  created: string
+}
+
+export interface SettlementSummary {
+  id: string
+  code: string
+  created: string
+  total_returned_qty: number
+  total_pending_qty: number
+  total_sold_qty: number
+  total_financial_due: number
+  total_paid: number
+  balance_due: number
+  financial_status: string
+  delivery_code: string
+}
+
 export interface LoadSessionResult {
-  session: ReturnSession | null
-  rows: DevolutionRow[]
-  /** Outro usuário mexeu recentemente (não-bloqueante): nome + data/hora. */
-  lastTouch: { name: string; at: string } | null
+  session: ReturnSessionRecord | null
+  events: ReturnEventRecord[]
+  settlements: SettlementSummary[]
 }
 
-const OTHER_TOUCH_WINDOW_MS = 30 * 60 * 1000 // aviso: outro usuário mexeu há < 30 min
+export type DevolutionBuckets = Record<DevolutionBucket, DevolutionRow[]>
 
-function rowsFromSessionPieces(pieces: unknown): DevolutionRow[] {
-  if (!Array.isArray(pieces)) return []
-  const rows: DevolutionRow[] = []
-  for (const raw of pieces) {
-    if (!raw || typeof raw !== 'object') continue
-    const p = raw as Record<string, unknown>
-    const productId = String(p.product_id || '')
-    if (!productId) continue
-    const bucket = String(p.bucket || 'maleta') as DevolutionBucket
-    const qty = Math.max(0, parseInt(String(p.qty ?? p.quantity ?? 0), 10) || 0)
-    rows.push({
-      product_id: productId,
-      code: String(p.code || ''),
-      description: String(p.description || ''),
-      variacao: (p.variacao as string) || null,
-      variation_sku: (p.variation_sku as string) || null,
-      qty,
-      unit_price: Number(p.unit_price ?? p.selling_price ?? 0) || 0,
-      scaglioni_due: Number(p.scaglioni_due ?? 0) || 0,
-      bucket,
-      pending_charge: p.pending_charge !== false,
-      photo: (p.photo as string) || null,
-    } as DevolutionRow)
+export const SESSION_EVENT_ACTION_LABEL: Record<string, string> = {
+  start: 'Sessão iniciada',
+  move: 'Peça movimentada',
+  charge: 'Cobrança alterada',
+  finalize: 'Acerto finalizado',
+  reopen: 'Acerto reaberto',
+}
+
+function parsePieces(raw: unknown): SessionPiece[] {
+  if (typeof raw !== 'string' || !raw) return []
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? (parsed as SessionPiece[]) : []
+  } catch {
+    return []
   }
-  return rows
 }
 
-export function rowsToSessionPieces(rows: DevolutionRow[]): Array<Record<string, unknown>> {
-  return rows.map((r) => ({
-    product_id: r.product_id,
-    code: r.code,
-    description: r.description,
-    variacao: r.variacao || null,
-    variation_sku: r.variation_sku || null,
-    qty: r.qty,
-    bucket: r.bucket,
-    unit_price: r.unit_price,
-    scaglioni_due: r.scaglioni_due ?? 0,
-    pending_charge: r.pending_charge !== false,
-    photo: r.photo || null,
-  }))
+const BUCKETS: DevolutionBucket[] = ['bag', 'devolvidos', 'vendidas', 'extraviado']
+
+export function pieceKeyOf(row: { key?: string; productId: string; variationId?: string }): string {
+  if (row.key) return row.key
+  return row.productId + '|' + (row.variationId || '')
+}
+
+export function rowsToSessionPieces(buckets: DevolutionBuckets): SessionPiece[] {
+  const pieces: SessionPiece[] = []
+  for (const bucket of BUCKETS) {
+    for (const row of buckets[bucket] || []) {
+      pieces.push({ ...row, bucket })
+    }
+  }
+  return pieces
+}
+
+export function sessionPiecesToBuckets(pieces: SessionPiece[]): DevolutionBuckets {
+  const buckets: DevolutionBuckets = { bag: [], devolvidos: [], vendidas: [], extraviado: [] }
+  for (const piece of pieces) {
+    const bucket = BUCKETS.includes(piece.bucket) ? piece.bucket : 'bag'
+    buckets[bucket].push(piece)
+  }
+  return buckets
+}
+
+/**
+ * Combina as linhas recém-calculadas (estoque/vendas atuais) com as posições
+ * salvas na sessão: peças que a sessão posicionou em outro bucket migram para
+ * ele; peças da sessão sem correspondência atual (ex.: reabertura de acerto)
+ * aparecem na posição salva.
+ */
+export function applySessionToRows(
+  computed: DevolutionBuckets,
+  pieces: SessionPiece[],
+): DevolutionBuckets {
+  const result: DevolutionBuckets = { bag: [], devolvidos: [], vendidas: [], extraviado: [] }
+  const byKey = new Map<string, SessionPiece>()
+  for (const piece of pieces) byKey.set(pieceKeyOf(piece), piece)
+  const consumed = new Set<string>()
+
+  for (const bucket of BUCKETS) {
+    for (const row of computed[bucket] || []) {
+      const piece = byKey.get(pieceKeyOf(row))
+      if (piece) {
+        consumed.add(pieceKeyOf(piece))
+        result[piece.bucket].push({ ...row, charged: piece.charged })
+      } else {
+        result[bucket].push(row)
+      }
+    }
+  }
+
+  const computedKeys = new Set<string>()
+  for (const bucket of BUCKETS) {
+    for (const row of computed[bucket] || []) computedKeys.add(pieceKeyOf(row))
+  }
+  for (const piece of pieces) {
+    const key = pieceKeyOf(piece)
+    if (consumed.has(key) || computedKeys.has(key)) continue
+    const bucket = BUCKETS.includes(piece.bucket) ? piece.bucket : 'bag'
+    const row: DevolutionRow = { ...piece }
+    delete (row as Partial<SessionPiece>).bucket
+    result[bucket].push(row)
+  }
+  return result
+}
+
+function normalizeSession(
+  payload: Record<string, unknown> | null | undefined,
+): ReturnSessionRecord | null {
+  if (!payload) return null
+  return {
+    id: String(payload.id || ''),
+    status: (payload.status === 'finalized' ? 'finalized' : 'open') as SessionStatus,
+    pieces: parsePieces(payload.pieces),
+    delivery_ref: String(payload.delivery_ref || ''),
+    delivery_code: String(payload.delivery_code || ''),
+    return_ref: String(payload.return_ref || ''),
+    reopened: !!payload.reopened,
+    opened_by_name: String(payload.opened_by_name || ''),
+    updated_by_name: String(payload.updated_by_name || ''),
+    created: String(payload.created || ''),
+    updated: String(payload.updated || ''),
+  }
+}
+
+function normalizeEvent(ev: Record<string, unknown>): ReturnEventRecord {
+  return {
+    id: String(ev.id || ''),
+    action: String(ev.action || ''),
+    product_id: String(ev.product_id || ''),
+    product_code: String(ev.product_code || ''),
+    product_name: String(ev.product_name || ''),
+    from_bucket: String(ev.from_bucket || ''),
+    to_bucket: String(ev.to_bucket || ''),
+    actor_name: String(ev.actor_name || ''),
+    detail: String(ev.detail || ''),
+    after_reopen: !!ev.after_reopen,
+    created: String(ev.created || ''),
+  }
 }
 
 export const returnSessionService = {
-  /** Carrega a sessão em andamento da revendedora (qualquer usuário vê a mesma). */
-  async loadOpenSession(resellerId: string): Promise<LoadSessionResult> {
-    const res = await pb.collection('return_sessions').getList(1, 1, {
-      filter: `reseller="${resellerId}" && status="open"`,
-      sort: '-updated',
-      expand: 'updated_by,opened_by',
-    })
-    const session = res.items[0] || null
-    if (!session) return { session: null, rows: [], lastTouch: null }
-
-    const rows = rowsFromSessionPieces(session.pieces)
-    let lastTouch: LoadSessionResult['lastTouch'] = null
-    const updaterId =
-      typeof session.updated_by === 'string' ? session.updated_by : session.updated_by?.id
-    const updaterName =
-      session.updated_by_name ||
-      (session.expand?.updated_by as { name?: string } | undefined)?.name ||
-      ''
-    const mine = pb.authStore.record?.id === updaterId
-    if (updaterName && !mine && updaterId) {
-      const age = Date.now() - new Date(session.updated || session.created).getTime()
-      if (age >= 0 && age < OTHER_TOUCH_WINDOW_MS) {
-        lastTouch = { name: updaterName, at: session.updated || session.created }
-      }
-    }
-    return { session, rows, lastTouch }
+  /** Carrega a sessão aberta da revendedora (qualquer usuário vê a mesma). */
+  load(resellerId: string): Promise<LoadSessionResult> {
+    return pb
+      .send<{
+        session: Record<string, unknown> | null
+        events: Record<string, unknown>[]
+        settlements: Record<string, unknown>[]
+      }>('/backend/v1/return-session/load', { method: 'POST', body: { reseller_id: resellerId } })
+      .then((res) => ({
+        session: normalizeSession(res?.session),
+        events: (res?.events || []).map(normalizeEvent),
+        settlements: (res?.settlements || []).map(
+          (s): SettlementSummary => ({
+            id: String(s.id || ''),
+            code: String(s.code || ''),
+            created: String(s.created || ''),
+            total_returned_qty: Number(s.total_returned_qty || 0),
+            total_pending_qty: Number(s.total_pending_qty || 0),
+            total_sold_qty: Number(s.total_sold_qty || 0),
+            total_financial_due: Number(s.total_financial_due || 0),
+            total_paid: Number(s.total_paid || 0),
+            balance_due: Number(s.balance_due || 0),
+            financial_status: String(s.financial_status || ''),
+            delivery_code: String(s.delivery_code || ''),
+          }),
+        ),
+      }))
   },
 
-  /** Cria (ou reusa) a sessão aberta da revendedora com as posições iniciais. */
-  async ensureSession(input: {
+  /** Autosave das posições (debounce feito no chamador, ~800ms pós-rajada). */
+  save(input: {
     resellerId: string
-    deliveryId?: string | null
-    deliveryCode?: string | null
-    rows: DevolutionRow[]
-  }): Promise<ReturnSession> {
-    const me = pb.authStore.record
-    const existing = await pb
-      .collection('return_sessions')
-      .getList(1, 1, { filter: `reseller="${input.resellerId}" && status="open"` })
-      .then((r) => r.items[0] || null)
-    if (existing) return existing as ReturnSession
-    return pb.collection('return_sessions').create({
-      reseller: input.resellerId,
-      status: 'open',
-      pieces: rowsToSessionPieces(input.rows),
-      delivery_ref: input.deliveryId || '',
-      delivery_code: input.deliveryCode || '',
-      opened_by: me?.id || '',
-      updated_by: me?.id || '',
-      opened_by_name: me?.name || '',
-      updated_by_name: me?.name || '',
-      reopened: false,
-    }) as Promise<ReturnSession>
+    pieces: SessionPiece[]
+    deliveryId?: string
+    deliveryCode?: string
+  }): Promise<ReturnSessionRecord | null> {
+    return pb
+      .send<{ session: Record<string, unknown> }>('/backend/v1/return-session/upsert', {
+        method: 'POST',
+        body: {
+          reseller_id: input.resellerId,
+          pieces: input.pieces,
+          delivery_ref: input.deliveryId || '',
+          delivery_code: input.deliveryCode || '',
+        },
+      })
+      .then((res) => normalizeSession(res?.session))
   },
 
-  /** Autosave (debounce feito pelo chamador). NÃO grava no log de eventos. */
-  async autosave(sessionId: string, rows: DevolutionRow[], opts?: { reopened?: boolean }) {
-    const me = pb.authStore.record
-    return pb.collection('return_sessions').update(sessionId, {
-      pieces: rowsToSessionPieces(rows),
-      updated_by: me?.id || '',
-      updated_by_name: me?.name || '',
-      ...(opts?.reopened ? { reopened: true } : {}),
-    })
-  },
-
-  /** Grava um evento de peça no histórico (rota backend — servidor data/hora). */
-  async logEvent(input: {
-    sessionId: string
+  /** Um evento por ação do usuário (data/hora e autor sempre do servidor). */
+  logEvent(input: {
     resellerId: string
     action: string
-    row: Pick<DevolutionRow, 'product_id' | 'code' | 'description'> & {
-      qty?: number
-      unit_price?: number
-    }
-    fromBucket?: DevolutionBucket | null
-    toBucket?: DevolutionBucket | null
-    afterReopen?: boolean
+    productId?: string
+    productCode?: string
+    productName?: string
+    fromBucket?: string
+    toBucket?: string
     detail?: string
+    afterReopen?: boolean
   }): Promise<void> {
-    try {
-      await pb.send('/backend/v1/return-session/log-event', {
+    return pb
+      .send('/backend/v1/return-session/log', {
         method: 'POST',
-        body: JSON.stringify({
-          session_id: input.sessionId,
+        body: {
           reseller_id: input.resellerId,
           action: input.action,
-          product_id: input.row.product_id,
-          product_code: input.row.code,
-          product_name: input.row.description,
+          product_id: input.productId || '',
+          product_code: input.productCode || '',
+          product_name: input.productName || '',
           from_bucket: input.fromBucket || '',
           to_bucket: input.toBucket || '',
-          after_reopen: !!input.afterReopen,
           detail: input.detail || '',
-        }),
+          after_reopen: !!input.afterReopen,
+        },
       })
-    } catch {
-      /* log de histórico nunca bloqueia a operação do usuário */
-    }
+      .then(() => undefined)
   },
 
-  /** Carrega o histórico da sessão, em ordem cronológica (mais antigo primeiro). */
-  async loadEventLog(sessionId: string): Promise<ReturnEventLog[]> {
-    const res = await pb.collection('return_event_log').getFullList({
-      filter: `session="${sessionId}"`,
-      sort: 'created',
-    })
-    return res as ReturnEventLog[]
+  /** Importa o rascunho do localStorage deste dispositivo para o banco. */
+  importLocal(input: { resellerId: string; pieces: SessionPiece[] }): Promise<boolean> {
+    return pb
+      .send<{ session: { imported: boolean } | null }>('/backend/v1/return-session/import-local', {
+        method: 'POST',
+        body: { reseller_id: input.resellerId, pieces: input.pieces },
+      })
+      .then((res) => !!res?.session?.imported)
   },
 
-  /** Finaliza a devolução: processa o retorno no estoque (rota transacional). */
-  async finalize(input: { sessionId: string; resellerId: string }): Promise<void> {
-    await pb.send('/backend/v1/return-session/finalize', {
-      method: 'POST',
-      body: JSON.stringify({ session_id: input.sessionId, reseller_id: input.resellerId }),
-    })
+  /** Marca a sessão como finalizada e a vincula ao acerto (reseller_returns). */
+  finalize(input: { resellerId: string; returnId: string; summary?: string }): Promise<void> {
+    return pb
+      .send('/backend/v1/return-session/finalize', {
+        method: 'POST',
+        body: {
+          reseller_id: input.resellerId,
+          return_ref: input.returnId,
+          summary: input.summary || '',
+        },
+      })
+      .then(() => undefined)
   },
 
-  /** Reabre acerto finalizado (somente admin/superadmin; rota backend valida). */
-  async reopen(input: { resellerId: string }): Promise<ReturnSession> {
-    return pb.send('/backend/v1/return-session/reopen', {
-      method: 'POST',
-      body: JSON.stringify({ reseller_id: input.resellerId }),
-    }) as Promise<ReturnSession>
+  /** Reabre um acerto finalizado (admin/superadmin): cria sessão 'open'. */
+  reopen(input: {
+    returnId: string
+    pieces?: SessionPiece[]
+  }): Promise<ReturnSessionRecord | null> {
+    return pb
+      .send<{ session: Record<string, unknown> | null }>('/backend/v1/return-session/reopen', {
+        method: 'POST',
+        body: { return_id: input.returnId, pieces: JSON.stringify(input.pieces || []) },
+      })
+      .then((res) => normalizeSession(res?.session))
   },
-
-  /** Utilitário: chave de linha (mesma do DevolutionTable). */
-  rowKey: devolutionRowKey,
 }
