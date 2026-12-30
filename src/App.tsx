@@ -234,6 +234,11 @@ export default function App() {
                 path="revendedora/devolucoes-pendencias"
                 element={<ResellerReturnsAndIssues />}
               />
+              {/* Link/bookmark antigo no plural: cai em 404 sem este redirect (preserva ?reseller=). */}
+              <Route
+                path="revendedoras/devolucoes-pendencias"
+                element={<Navigate to="/revendedoras" replace />}
+              />
               <Route path="revendedora/financeiro" element={<ResellerFinancial />} />
               <Route path="revendedoras/entrega" element={<ResellerDeliveryPage />} />
               <Route path="revendedoras/devolucao" element={<ResellerConferencePage />} />
