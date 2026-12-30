@@ -30,10 +30,12 @@ import { formatCurrency, getProductDisplayPhoto } from '@/lib/formatters'
 import type {
   Product,
   Reseller,
+  ResellerDelivery,
   ResellerSale,
   ResellerSettlementPayment,
   ResellerReturn,
 } from '@/types'
+import { buildBagOriginMap, coveredBagsLabel } from '@/lib/resellerDevolution'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { ResellerSettlementPaymentsCard } from '@/components/resellers/SettlementPaymentsCard'
@@ -131,6 +133,9 @@ export default function ResellerSettlementDetailPage() {
   const [sales, setSales] = useState<ResellerSale[]>([])
   const [reseller, setReseller] = useState<Reseller | null>(null)
   const [productsById, setProductsById] = useState<Map<string, Product>>(new Map())
+  // v0.0.423: maletas da revendedora — para "Maletas cobertas" na impressão.
+  const [deliveries, setDeliveries] = useState<ResellerDelivery[]>([])
+  const [returnsList, setReturnsList] = useState<ResellerReturn[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [isReopening, setIsReopening] = useState(false)
@@ -170,6 +175,22 @@ export default function ResellerSettlementDetailPage() {
       } catch {
         setSales([])
       }
+      // v0.0.423: maletas + retornos da revendedora (origem das peças do acerto).
+      try {
+        const [dl, rl] = await Promise.all([
+          pb
+            .collection('reseller_deliveries')
+            .getFullList({ filter: `reseller="${record.reseller}"` }),
+          pb
+            .collection('reseller_returns')
+            .getFullList({ filter: `reseller="${record.reseller}"` }),
+        ])
+        setDeliveries(dl as unknown as ResellerDelivery[])
+        setReturnsList(rl as unknown as ResellerReturn[])
+      } catch {
+        setDeliveries([])
+        setReturnsList([])
+      }
     } catch (err) {
       setLoadError(getBackendErrorMessage(err) || 'Acerto não encontrado.')
     } finally {
@@ -191,6 +212,34 @@ export default function ResellerSettlementDetailPage() {
 
   const financial = useMemo(() => settlementFinancialOf(ret), [ret])
   const history = useMemo(() => paymentHistoryOf(payments), [payments])
+
+  // v0.0.423: lucro da revendedora = (vendidas + extraviadas cobradas) pela
+  // fórmula da v0.0.421 — valor da maleta − comissão; extraviadas não cobradas
+  // e devolvidas não geram cobrança.
+  const resellerProfit = useMemo(() => {
+    if (!ret) return 0
+    const pct = Number(ret.commission_rate ?? 0) || 0
+    const charged = [...groups.vendidas, ...groups.extraviadasCobradas]
+    return (
+      Math.round(charged.reduce((acc, r) => acc + (r.value || 0) * (1 - pct / 100), 0) * 100) / 100
+    )
+  }, [ret, groups])
+
+  // v0.0.423: peça → maletas de origem (sem excluir a maleta deste acerto,
+  // pois é ela que entregou as peças listadas) + rótulo "Maletas cobertas".
+  const originMap = useMemo(() => buildBagOriginMap(deliveries, []), [deliveries])
+  const coveredBags = useMemo(() => {
+    if (!ret) return ''
+    return coveredBagsLabel(
+      originMap,
+      [
+        ...groups.devolvidas,
+        ...groups.vendidas,
+        ...groups.extraviadasCobradas,
+        ...groups.extraviadasNaoCobradas,
+      ].map((r) => ({ productId: r.product_id, variationId: r.variation_sku })),
+    )
+  }, [ret, originMap, groups])
 
   // Resolve fotos das peças: busca os produtos citados nas posições e guarda a
   // foto de exibição (photos[0] via arquivo PB ou image_url externo). Quando
@@ -297,8 +346,24 @@ export default function ResellerSettlementDetailPage() {
         { label: 'Total pago', value: formatCurrency(financial.totalPaid) },
         { label: 'Saldo em aberto', value: formatCurrency(financial.balanceDue), highlight: true },
       ],
+      // v0.0.423: destaques grandes + "Maletas cobertas" no resumo.
+      coveredBagsLabel: coveredBags || undefined,
+      highlights: [
+        {
+          label: 'Comissão',
+          value: `${ret.commission_rate ?? 0}%`,
+        },
+        {
+          label: 'Total do acerto',
+          value: formatCurrency(financial.totalDue),
+        },
+        {
+          label: 'Lucro da revendedora',
+          value: formatCurrency(resellerProfit),
+        },
+      ],
     }
-  }, [ret, reseller, decoratedGroups, financial])
+  }, [ret, reseller, decoratedGroups, financial, coveredBags, resellerProfit])
 
   /** C1: reabre o acerto finalizado — cria sessão 'open' com as posições. */
   const handleReopen = useCallback(async () => {

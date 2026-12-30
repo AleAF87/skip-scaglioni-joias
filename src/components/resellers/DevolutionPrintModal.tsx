@@ -37,6 +37,12 @@ export interface DevolutionPrintGroup {
   rows: DevolutionPrintRow[]
 }
 
+/** Destaque grande no resumo financeiro da impressão (v0.0.423). */
+export interface DevolutionPrintHighlights {
+  label: string
+  value: string
+}
+
 export interface DevolutionPrintModel {
   /** Título impresso abaixo do cabeçalho. */
   documentTitle: string
@@ -51,6 +57,10 @@ export interface DevolutionPrintModel {
   groups: DevolutionPrintGroup[]
   /** Linhas do resumo financeiro (ex.: Total do acerto / pago / saldo). */
   financeLines: Array<{ label: string; value: string; highlight?: boolean }>
+  /** Maletas de origem cobertas (v0.0.423), ex.: "26, 27" — vazio oculta a linha. */
+  coveredBagsLabel?: string
+  /** Destaques grandes do resumo (v0.0.423): comissão, total e lucro. */
+  highlights?: DevolutionPrintHighlights[]
   termText?: string
 }
 
@@ -393,11 +403,26 @@ export const DevolutionPrintModal: React.FC<DevolutionPrintModalProps> = ({
             )}
 
             {/* Resumo financeiro */}
-            {model.financeLines.length > 0 && (
+            {(model.financeLines.length > 0 || model.coveredBagsLabel) && (
               <div className="mt-5 print:mt-4 text-[12px] break-inside-avoid border border-[#E5DFD5] rounded-lg bg-[#FDFBF7] p-3 space-y-1">
                 <p className="font-semibold uppercase tracking-wide text-[#7A5C2E] text-[10px] mb-1">
                   Resumo financeiro
                 </p>
+                {/* Destaques grandes: comissão %, total do acerto e lucro (v0.0.423) */}
+                {model.highlights && model.highlights.length > 0 && (
+                  <div className="flex flex-wrap gap-x-8 gap-y-2 py-1 mb-1">
+                    {model.highlights.map((hl, idx) => (
+                      <div key={`${hl.label}-${idx}`}>
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-[#7A5C2E]">
+                          {hl.label}
+                        </p>
+                        <p className="font-serif text-xl font-bold text-[#2D2A26] leading-tight">
+                          {hl.value}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {model.financeLines.map((line, idx) => (
                   <p key={`${line.label}-${idx}`}>
                     <span className="font-semibold text-[#7A5C2E]">{line.label}:</span>{' '}
@@ -410,6 +435,12 @@ export const DevolutionPrintModal: React.FC<DevolutionPrintModalProps> = ({
                     </span>
                   </p>
                 ))}
+                {model.coveredBagsLabel && (
+                  <p>
+                    <span className="font-semibold text-[#7A5C2E]">Maletas cobertas:</span>{' '}
+                    <span className="font-bold text-[#2D2A26]">{model.coveredBagsLabel}</span>
+                  </p>
+                )}
               </div>
             )}
 

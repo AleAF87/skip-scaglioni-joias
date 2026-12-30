@@ -34,8 +34,10 @@ import { useScanAudio } from '@/hooks/useScanAudio'
 import { useBarcodeUsbScanner } from '@/hooks/useBarcodeUsbScanner'
 import { playScanFeedback } from '@/lib/scanAudioFeedback'
 import {
+  buildBagOriginMap,
   buildBagPriceMap,
   buildReturnItemsPayload,
+  coveredBagsLabel,
   computeIntactSaleIds,
   rowsFromStock,
   rowsFromSales,
@@ -109,6 +111,8 @@ export default function ResellerConferencePage() {
   // Vendas do PDV e maleta de origem usados só no fechamento (refs, sem re-render).
   const openSalesRef = useRef<ResellerSale[]>([])
   const deliveryRef = useRef<ResellerDelivery | null>(null)
+  // v0.0.423: todas as maletas carregadas (peça → maletas de origem na impressão).
+  const deliveryListRef = useRef<ResellerDelivery[]>([])
   const [lastPiece, setLastPiece] = useState<LastPiece | null>(null)
   const [scanInput, setScanInput] = useState('')
   const [scanAlert, setScanAlert] = useState<string | null>(null)
@@ -132,6 +136,18 @@ export default function ResellerConferencePage() {
     deliveryCode: originDelivery?.code,
   })
   const { queueChange, finalizeSession, importLegacyDraftIfEmpty, loadSession } = returnSession
+
+  // v0.0.423: peça → maletas de origem (maletas em posse que entregaram cada
+  // peça) — alimenta "Maletas cobertas" no resumo da impressão.
+  const originMap = useMemo(
+    () => buildBagOriginMap(deliveryListRef.current || [], []),
+    // deliveryListRef é preenchido pela carga (sem re-render): recalcula junto.
+    [loadAttempt],
+  )
+  const coveredBags = useMemo(
+    () => coveredBagsLabel(originMap, [...rows.devolvidos, ...rows.vendidas, ...rows.extraviado]),
+    [originMap, rows],
+  )
 
   // ---------------------------------------------------------------------
   // Carga: revendedora, posse, maletas (preço de origem), vendas do PDV
@@ -159,6 +175,7 @@ export default function ResellerConferencePage() {
 
         const priceMap = buildBagPriceMap(deliveryList, returnsList)
         deliveryRef.current = deliveryList[0] || null
+        deliveryListRef.current = deliveryList
         setOriginDelivery(deliveryList[0] || null)
         const bag = rowsFromStock(stock, priceMap)
 
@@ -529,9 +546,25 @@ export default function ResellerConferencePage() {
         { label: 'Valor pendente de devolução', value: formatCurrency(finance.pendingValue) },
         { label: 'Total devido', value: formatCurrency(finance.dueValue), highlight: true },
       ],
+      // v0.0.423: destaques grandes + "Maletas cobertas" no resumo.
+      coveredBagsLabel: coveredBags || undefined,
+      highlights: [
+        {
+          label: 'Comissão',
+          value: `${commissionPct}%`,
+        },
+        {
+          label: 'Total do acerto',
+          value: formatCurrency(finance.dueValue),
+        },
+        {
+          label: 'Lucro da revendedora',
+          value: formatCurrency(finance.dueValue * (1 - commissionPct / 100)),
+        },
+      ],
       termText: undefined,
     }
-  }, [rows, reseller, originDelivery, returnSession.session, finance])
+  }, [rows, reseller, originDelivery, returnSession.session, finance, commissionPct, coveredBags])
 
   // ---------------------------------------------------------------------
   // Fechamento: processReturn com comissão + pagamentos da sessão

@@ -51,6 +51,63 @@ export function buildBagPriceMap(
   return map
 }
 
+/**
+ * Mapa paralelo peça → números das maletas de origem (v0.0.423): as maletas
+ * aceitas e AINDA EM POSSE que entregaram cada peça (mesma regra do
+ * buildBagPriceMap — nunca maleta devolvida). Chave = devolutionRowKey.
+ */
+export function buildBagOriginMap(
+  deliveries: ResellerDelivery[],
+  returns: ResellerReturn[],
+): Map<string, string[]> {
+  const returnedRefs = new Set(returns.map((item) => item.delivery_ref).filter(Boolean) as string[])
+  const openDeliveries = deliveries
+    .filter((delivery) => delivery.status === 'accepted' && !returnedRefs.has(delivery.id))
+    .sort((a, b) => String(a.created).localeCompare(String(b.created)))
+
+  const map = new Map<string, string[]>()
+  for (const delivery of openDeliveries) {
+    const bagNumber = String(delivery.code || '').trim()
+    if (!bagNumber) continue
+    for (const item of delivery.items || []) {
+      if (!item.product_id) continue
+      const withVariation = devolutionRowKey(item.product_id, item.variation_id)
+      if (!map.has(withVariation)) map.set(withVariation, [bagNumber])
+      else {
+        const list = map.get(withVariation)!
+        if (!list.includes(bagNumber)) list.push(bagNumber)
+      }
+      const plain = devolutionRowKey(item.product_id)
+      if (!map.has(plain)) map.set(plain, [bagNumber])
+      else {
+        const list = map.get(plain)!
+        if (!list.includes(bagNumber)) list.push(bagNumber)
+      }
+    }
+  }
+  return map
+}
+
+/**
+ * Números ÚNICOS das maletas cobertas por um conjunto de linhas (v0.0.423):
+ * maletas de origem das peças nas linhas, na ordem em que foram entregues.
+ */
+export function coveredBagsLabel(
+  originMap: Map<string, string[]>,
+  rows: Array<{ productId: string; variationId?: string | null }>,
+): string {
+  const bags: string[] = []
+  for (const row of rows) {
+    for (const bag of originMap.get(devolutionRowKey(row.productId, row.variationId)) || []) {
+      if (!bags.includes(bag)) bags.push(bag)
+    }
+    for (const bag of originMap.get(devolutionRowKey(row.productId)) || []) {
+      if (!bags.includes(bag)) bags.push(bag)
+    }
+  }
+  return bags.join(', ')
+}
+
 /** Preço da peça: maleta de origem (mais antiga em posse) → posse → produto. */
 export function bagPriceOf(
   priceMap: Map<string, number>,

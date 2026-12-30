@@ -96,21 +96,82 @@ export function FinanceiroAcertoCard({
     setPayModalOpen(false)
   }
 
+  // Quadro resumo COMPARTILHADO: fica legível (somente-leitura) também no
+  // estado travado — v0.0.423, em vez de esconder os números atrás do cadeado.
+  const summaryGrid = (
+    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+      <div className="p-2.5 rounded-lg bg-[#FDFBF7] border border-[#E5DFD5]">
+        <span className="text-[#6B655E] block">Total da maleta</span>
+        <p className="font-bold text-[#2D2A26] text-sm">{formatCurrency(finance.bagTotalValue)}</p>
+      </div>
+      <div className="p-2.5 rounded-lg bg-[#FDFBF7] border border-[#E5DFD5]">
+        <span className="text-[#6B655E] block">Devolvido</span>
+        <p className="font-bold text-emerald-700 text-sm">
+          {finance.returnedQty} peça(s) · {formatCurrency(finance.returnedValue)}
+        </p>
+      </div>
+      <div className="p-2.5 rounded-lg bg-[#FDFBF7] border border-[#E5DFD5]">
+        <span className="text-[#6B655E] block">Vendido (a pagar)</span>
+        <p className="font-bold text-[#2D2A26] text-sm">{formatCurrency(finance.soldDueValue)}</p>
+      </div>
+      <div className="p-2.5 rounded-lg bg-[#FDFBF7] border border-[#E5DFD5]">
+        <span className="text-[#6B655E] block">Extraviado cobrado</span>
+        <p className="font-bold text-red-700 text-sm">{formatCurrency(finance.lostChargedValue)}</p>
+      </div>
+      <div className="p-2.5 rounded-lg bg-[#FDFBF7] border border-[#E5DFD5]">
+        <span className="text-[#6B655E] block">Extraviado não cobrado</span>
+        <p className="font-bold text-[#8C8275] text-sm">
+          {finance.lostNotChargedQty} peça(s) · R$ 0,00
+        </p>
+      </div>
+      <div className="p-2.5 rounded-lg bg-[#F3EAD8]/60 border border-[#C6A664]/60">
+        <span className="text-[#7A5C2E] font-semibold block">Valor pendente</span>
+        <p className="font-bold text-[#7A5C2E] text-sm">{formatCurrency(pendingValue)}</p>
+      </div>
+    </div>
+  )
+
+  // Seletor de comissão: o ÚNICO controle que permanece clicável no estado
+  // travado (v0.0.423) — a comissão pode ser ajustada antes de liberar.
+  const commissionSelect = (
+    <div className="flex items-center gap-2">
+      <Label htmlFor="comissao-acerto" className="text-xs font-semibold text-[#7A5C2E]">
+        Comissão:
+      </Label>
+      <select
+        id="comissao-acerto"
+        value={commissionPct}
+        onChange={(e) => onCommissionChange(Number(e.target.value))}
+        className="flex h-8 rounded-md border border-[#E5DFD5] bg-white px-2 py-1 text-xs font-bold text-[#2D2A26] shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#C6A664]"
+      >
+        {COMMISSION_OPTIONS.map((pct) => (
+          <option key={pct} value={pct}>
+            {pct}%
+          </option>
+        ))}
+      </select>
+    </div>
+  )
+
   if (locked) {
     return (
       <Card className="border-[#E5DFD5] bg-[#F5F3EE]">
         <CardHeader className="pb-3 border-b border-[#E5DFD5] bg-[#FDFBF7]">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="font-serif text-sm font-bold text-[#2D2A26] flex items-center gap-2">
-              <Lock className="h-4 w-4 text-[#8C8275]" aria-hidden="true" />
-              Financeiro do acerto
-            </h3>
-            <span className="text-[10px] font-bold text-[#8C8275] bg-[#E5DFD5] px-2 py-0.5 rounded">
-              Bloqueado
-            </span>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h3 className="font-serif text-sm font-bold text-[#2D2A26] flex items-center gap-2">
+                <Lock className="h-4 w-4 text-[#8C8275]" aria-hidden="true" />
+                Financeiro do acerto
+              </h3>
+              <span className="text-[10px] font-bold text-[#8C8275] bg-[#E5DFD5] px-2 py-0.5 rounded">
+                Bloqueado
+              </span>
+            </div>
+            {commissionSelect}
           </div>
         </CardHeader>
-        <CardContent className="p-4">
+        <CardContent className="p-4 space-y-4">
+          {summaryGrid}
           <p className="text-xs text-[#6B655E] flex items-start gap-2">
             <Lock className="h-3.5 w-3.5 mt-0.5 shrink-0 text-[#8C8275]" aria-hidden="true" />
             Destine todas as {lockedBagQty} peça(s) da maleta (devolver, vendidas ou extraviado)
@@ -129,64 +190,13 @@ export function FinanceiroAcertoCard({
             <Wallet className="h-4 w-4 text-[#7A5C2E]" aria-hidden="true" />
             Financeiro do acerto — {resellerName}
           </h3>
-          <div className="flex items-center gap-2">
-            <Label htmlFor="comissao-acerto" className="text-xs font-semibold text-[#7A5C2E]">
-              Comissão:
-            </Label>
-            <select
-              id="comissao-acerto"
-              value={commissionPct}
-              onChange={(e) => onCommissionChange(Number(e.target.value))}
-              className="flex h-8 rounded-md border border-[#E5DFD5] bg-white px-2 py-1 text-xs font-bold text-[#2D2A26] shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#C6A664]"
-            >
-              {COMMISSION_OPTIONS.map((pct) => (
-                <option key={pct} value={pct}>
-                  {pct}%
-                </option>
-              ))}
-            </select>
-          </div>
+          {commissionSelect}
         </div>
       </CardHeader>
 
       <CardContent className="p-4 space-y-4">
         {/* Quadro resumo */}
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
-          <div className="p-2.5 rounded-lg bg-[#FDFBF7] border border-[#E5DFD5]">
-            <span className="text-[#6B655E] block">Total da maleta</span>
-            <p className="font-bold text-[#2D2A26] text-sm">
-              {formatCurrency(finance.bagTotalValue)}
-            </p>
-          </div>
-          <div className="p-2.5 rounded-lg bg-[#FDFBF7] border border-[#E5DFD5]">
-            <span className="text-[#6B655E] block">Devolvido</span>
-            <p className="font-bold text-emerald-700 text-sm">
-              {finance.returnedQty} peça(s) · {formatCurrency(finance.returnedValue)}
-            </p>
-          </div>
-          <div className="p-2.5 rounded-lg bg-[#FDFBF7] border border-[#E5DFD5]">
-            <span className="text-[#6B655E] block">Vendido (a pagar)</span>
-            <p className="font-bold text-[#2D2A26] text-sm">
-              {formatCurrency(finance.soldDueValue)}
-            </p>
-          </div>
-          <div className="p-2.5 rounded-lg bg-[#FDFBF7] border border-[#E5DFD5]">
-            <span className="text-[#6B655E] block">Extraviado cobrado</span>
-            <p className="font-bold text-red-700 text-sm">
-              {formatCurrency(finance.lostChargedValue)}
-            </p>
-          </div>
-          <div className="p-2.5 rounded-lg bg-[#FDFBF7] border border-[#E5DFD5]">
-            <span className="text-[#6B655E] block">Extraviado não cobrado</span>
-            <p className="font-bold text-[#8C8275] text-sm">
-              {finance.lostNotChargedQty} peça(s) · R$ 0,00
-            </p>
-          </div>
-          <div className="p-2.5 rounded-lg bg-[#F3EAD8]/60 border border-[#C6A664]/60">
-            <span className="text-[#7A5C2E] font-semibold block">Valor pendente</span>
-            <p className="font-bold text-[#7A5C2E] text-sm">{formatCurrency(pendingValue)}</p>
-          </div>
-        </div>
+        {summaryGrid}
 
         {/* Ações */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
