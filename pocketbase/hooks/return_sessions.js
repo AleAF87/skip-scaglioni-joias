@@ -385,12 +385,43 @@ routerAdd(
           throw new Error('Esta revendedora já tem uma devolução em andamento.')
         }
 
-        // Nova sessão a partir das posições do acerto
+        // Nova sessão a partir das posições SALVAS do PRÓPRIO acerto
+        // (reseller_returns.items) — nunca do array do front, que incluiria a
+        // posse ATUAL (a maleta nova em aberto) na sessão reaberta.
+        // Mesma normalização de key do fechamento (reseller_stock_operations.js):
+        // pieces = [{ key: 'productId::variationId', qty, ... }] com key
+        // 'productId::' quando a peça não tem variação.
+        const itemsJson = returnRec.getString('items') || '[]'
+        let savedItems = []
+        try {
+          savedItems = JSON.parse(itemsJson)
+          if (!Array.isArray(savedItems)) savedItems = []
+        } catch (parseErr) {
+          console.log('return-session/reopen: items JSON inválido no acerto ' + returnId)
+          savedItems = []
+        }
+        const piecesSeeded = []
+        for (let sIdx = 0; sIdx < savedItems.length; sIdx++) {
+          const it = savedItems[sIdx] || {}
+          if (!it.product_id) continue
+          const returnedQty = parseInt(it.returned_qty, 10) || 0
+          const pendingQty = parseInt(it.pending_qty, 10) || 0
+          const pieceQty = returnedQty + pendingQty
+          if (pieceQty <= 0) continue
+          const variationId = it.variation_id || ''
+          piecesSeeded.push({
+            key: String(it.product_id) + '::' + String(variationId),
+            product_id: String(it.product_id),
+            variation_id: String(variationId),
+            qty: pieceQty,
+          })
+        }
+
         const col = txApp.findCollectionByNameOrId('return_sessions')
         const session = new Record(col)
         session.set('reseller', resellerId)
         session.set('status', 'open')
-        session.set('pieces', body.pieces && typeof body.pieces === 'string' ? body.pieces : '[]')
+        session.set('pieces', JSON.stringify(piecesSeeded))
         session.set('return_ref', returnRec.id)
         session.set('delivery_ref', returnRec.getString('delivery_ref'))
         session.set('delivery_code', returnRec.getString('delivery_code'))
