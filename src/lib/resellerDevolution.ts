@@ -201,11 +201,13 @@ export interface DevolutionFinanceSummary {
 }
 
 /**
- * Financeiro: vendidas = preço da maleta × (1 − comissão); extraviada cobrada =
- * preço INTEGRAL; devolvidas e extraviadas não cobradas = R$ 0. O "Valor
- * pendente de devolução" inicia com a soma dos preços das peças em aberto e
- * diminui SOMENTE quando a peça é devolvida ou marcada extraviado-não-cobrado;
- * vendido e extraviado-cobrado NÃO alteram.
+ * Financeiro (NOVA REGRA — revoga a v0.0.379): vendidas E pendências cobradas
+ * (extraviada cobrada ou venda avulsa sem PDV) = preço da maleta × (1 −
+ * comissão), como se tivesse vendido; o prejuízo da revendedora é só perder a
+ * comissão. NUNCA mais valor integral. Devolvidas e extraviadas não cobradas =
+ * R$ 0. O "Valor pendente de devolução" inicia com a soma dos preços das peças
+ * em aberto e diminui SOMENTE quando a peça é devolvida ou marcada
+ * extraviado-não-cobrado; vendido e extraviado-cobrado NÃO alteram.
  */
 export function computeDevolutionFinance(
   rows: DevolutionRows,
@@ -219,8 +221,10 @@ export function computeDevolutionFinance(
 
   const soldFullValue = lineTotal(rows.vendidas)
   const soldDueValue = round2(soldFullValue * (1 - commissionPct / 100))
+  // Pendência cobrada segue a MESMA regra da venda (NOVA REGRA — revoga a
+  // v0.0.379): preço da maleta × (1 − comissão), nunca mais valor integral.
   const chargedLost = rows.extraviado.filter((item) => item.charged !== false)
-  const lostChargedValue = round2(lineTotal(chargedLost))
+  const lostChargedValue = round2(lineTotal(chargedLost) * (1 - commissionPct / 100))
   const returnedPosseValue = lineTotal(rows.devolvidos.filter((r) => r.origin === 'posse'))
   const lostNotChargedPosseValue = lineTotal(
     rows.extraviado.filter((item) => item.charged === false && item.origin === 'posse'),

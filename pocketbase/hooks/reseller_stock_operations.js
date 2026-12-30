@@ -808,13 +808,17 @@ routerAdd(
           if (pendingQty > 0) {
             totalPendingQty += pendingQty
 
-            // Cálculo do valor a pagar à Scaglioni (v0.0.379): a comissão da
-            // revendedora vale SOMENTE para peças VENDIDAS (bloco de vendas
-            // abaixo, que desconta a comissão do total da venda). Peça
-            // EXTRAVIADA cobrada vale o preço da maleta INTEGRAL, sem
-            // comissão; extraviada não cobrada não gera cobrança.
+            // Cálculo do valor a pagar à Scaglioni (NOVA REGRA — revoga a
+            // v0.0.379): pendência cobrada (extraviada ou venda avulsa sem PDV)
+            // vale o preço da peça na maleta MENOS a comissão da revendedora —
+            // como se tivesse vendido; o prejuízo dela é só perder a comissão.
+            // NUNCA mais valor integral. Fonte do preço segue a regra de
+            // maleta (a mais antiga em posse, já refletida em selling_price).
             const itemGrossTotal = sellingPrice * pendingQty
-            scaglioniDueForThisItem = pendingCharge ? Math.round(itemGrossTotal * 100) / 100 : 0
+            const itemDueAfterCommission = itemGrossTotal * (1 - commissionRate / 100)
+            scaglioniDueForThisItem = pendingCharge
+              ? Math.round(itemDueAfterCommission * 100) / 100
+              : 0
             totalPendingValueDue += scaglioniDueForThisItem
 
             // Criar registro na tabela reseller_issues
